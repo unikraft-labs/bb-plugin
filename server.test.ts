@@ -1,6 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { createFakePluginHost, type FakePluginHost } from "@get-bb/plugin-sdk/testing";
+import {
+  createFakePluginHost,
+  makeHostResponse,
+  type FakePluginHost,
+} from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import { TUNNEL_SUBPROTOCOL } from "./tunnel/mux";
@@ -147,6 +151,24 @@ async function load(
   await plugin(created.bb);
   host = created;
   return created;
+}
+
+async function connectTunnel(harness: FakePluginHost["harness"]) {
+  const service = harness.behavior.runService("tunnel");
+  const deadline = Date.now() + 5_000;
+  let status = (await harness.behavior.callRpc(
+    "bastion.status",
+    null,
+  )) as BastionStatus;
+  while (!status.tunnelConnected && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    status = (await harness.behavior.callRpc(
+      "bastion.status",
+      null,
+    )) as BastionStatus;
+  }
+  expect(status.tunnelConnected).toBe(true);
+  return service;
 }
 
 describe("plugin registration", () => {
@@ -429,20 +451,7 @@ describe("machine provider", () => {
       },
     });
 
-    const service = harness.behavior.runService("tunnel");
-    const deadline = Date.now() + 5_000;
-    let status = (await harness.behavior.callRpc(
-      "bastion.status",
-      null,
-    )) as BastionStatus;
-    while (!status.tunnelConnected && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-      status = (await harness.behavior.callRpc(
-        "bastion.status",
-        null,
-      )) as BastionStatus;
-    }
-    expect(status.tunnelConnected).toBe(true);
+    const service = await connectTunnel(harness);
 
     const provider = harness.inspection.registrations.machineProviders.get(
       "unikraft-cloud-sandbox",
@@ -519,21 +528,47 @@ describe("machine provider", () => {
 });
 
 describe("server access provider", () => {
-  it("grants the sandbox loopback URL", async () => {
-    const { harness } = await load();
+  it("grants the loopback URL to a sandbox and to no other machine", async () => {
+    const { harness } = await load(externalSettings(bastion.url), {
+      sdk: {
+        hosts: {
+          get: async ({ hostId }) => ({
+            ...makeHostResponse({
+              id: hostId,
+              machineProviderId:
+                hostId === "sandbox" ? "unikraft-cloud-sandbox" : "manual",
+            }),
+            connectMachineId: null,
+          }),
+        },
+      },
+    });
+    const service = await connectTunnel(harness);
     const provider =
       harness.inspection.registrations.serverAccessProviders.get(
         "unikraft-cloud",
       );
-    const availability = await provider?.availability();
-    expect(availability?.serverUrl).toBe("http://127.0.0.1:7443");
-    expect(
-      await provider?.acquire({
-        key: "thread-1",
-        hostId: "host-1",
+    const acquire = (hostId: string) =>
+      provider?.acquire({
+        key: hostId,
+        hostId,
         signal: new AbortController().signal,
-      }),
-    ).toEqual({ status: "failed", message: expect.any(String) });
+      });
+
+    expect((await provider?.availability())?.serverUrl).toBe(
+      "http://127.0.0.1:7443",
+    );
+    expect(await acquire("sandbox")).toEqual({
+      id: "sandbox",
+      serverUrl: "http://127.0.0.1:7443",
+    });
+    expect(await acquire("laptop")).toEqual({
+      status: "failed",
+      message: expect.stringContaining("only for Unikraft Cloud sandboxes"),
+    });
+
+    service.controller.abort();
+    await service.done;
   });
 });
 

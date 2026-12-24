@@ -84,8 +84,10 @@ they cannot be changed afterwards without a new thread.
 
 1. Set the Unikraft Cloud token and metro (managed mode), or the bastion URL
    and token (external mode).
-2. In Settings → Machines, choose **Unikraft Cloud** as the default machine
-   access so enrolled sandboxes are told how to reach this server.
+2. If bb's `serverRoutes` experiment is on, run
+   `bb server access order unikraft-cloud`. A sandbox that reconnects uses the
+   first route that answers, and on another route it does not go through the
+   bastion and cannot sleep. Other machines skip this route.
 3. `bb unikraft-cloud bastion start`.
 4. Start a thread on the **Unikraft Cloud Sandbox** row.
 

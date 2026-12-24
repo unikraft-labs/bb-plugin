@@ -1,4 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { MACHINE_PROVIDER_ID } from "./environment";
 import { toAvailability, type ProviderStatus } from "./status";
 
 export const SERVER_ACCESS_PROVIDER_ID = "unikraft-cloud";
@@ -31,6 +32,14 @@ export function registerServerAccess(
       return { ...availability, serverUrl: loopbackUrl(port) };
     },
     async acquire(context) {
+      const host = await bb.sdk.hosts.get({ hostId: context.hostId });
+      if (host.machineProviderId !== MACHINE_PROVIDER_ID) {
+        return {
+          status: "failed",
+          message:
+            "The Unikraft Cloud route works only for Unikraft Cloud sandboxes. Set up another route in Settings → Machines.",
+        };
+      }
       const status = deps.status();
       if (status.kind !== "ready") {
         return { status: "failed", message: status.message };
