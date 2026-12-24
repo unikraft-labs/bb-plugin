@@ -59,13 +59,23 @@ bb shows these settings as a form on the plugin page. Secret fields are
 write-only. A setting change reloads the plugin. In managed mode, if the bastion
 token is empty, the plugin makes a new one.
 
-## Choose Unikraft Cloud as the default machine access
+## Server routes
 
-Go to **Settings → Machines** and set the default machine access to **Unikraft
-Cloud**. This is what tells each enrolled sandbox the server URL to dial —
-`http://127.0.0.1:<listen port>` inside the sandbox, which the bastion relays
-back here through the tunnel. Without it a sandbox enrols against an address it
-cannot reach and the thread never comes online.
+A sandbox reaches this server through the bastion and the plugin's tunnel, at
+`http://127.0.0.1:<listen port>`. That address answers only inside a sandbox, so
+the plugin does not give it to other machines.
+
+If the **Multiple server routes and device sign-in** experiment is on, put
+**Unikraft Cloud** first under **Settings → Machines → How devices reach this
+server**, or run `bb server access order unikraft-cloud`. With that experiment,
+bb sends every route to a sandbox, and a sandbox that reconnects uses the first
+one that answers. On another route it does not go through the bastion, and it
+cannot sleep between turns.
+
+If the experiment is off, the order does not matter to a sandbox, but bb needs
+one working route to enroll it. bb 0.50 and earlier try only the default machine
+access. If a sandbox cannot enroll there, choose **Unikraft Cloud** in
+**Settings → Machines**.
 
 ## Start the bastion
 
@@ -125,7 +135,6 @@ sandboxes** removes them and their filesystems.
 | The row says the bastion is not ready | The bastion is not started, or its health check fails. Run `bb unikraft-cloud status`. |
 | The row says there is no tunnel | The plugin cannot reach the bastion's `/v1/tunnel`. Check the bastion URL and token. |
 | The row says another bb server took the bastion's tunnel | Two bb servers use the same bastion URL and token, and a bastion serves one bb server. The server that lost the tunnel stops using it. Give each bb server its own bastion, or press **Start bastion** on the server that should keep this one. |
-| A thread starts but never comes online | The default machine access is not Unikraft Cloud, so the sandbox dials an address it cannot reach. |
 | A thread fails with a git error | The sandbox base image has no `git`. |
 | A thread has no agent CLI | The ROM's fallback CLI should cover it; check `bb plugin logs unikraft-cloud` and the sandbox ROM setting. |
 | `status` reports a ROM is missing | No ROM is published for this bb version. Set the Sandbox ROM setting to one that exists. |
