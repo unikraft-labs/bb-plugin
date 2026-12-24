@@ -21,6 +21,9 @@ export function registerServerAccess(
     displayName: "Unikraft Cloud",
     description:
       "Reach this bb server from a Unikraft Cloud sandbox over the plugin's tunnel.",
+    // With the `serverRoutes` experiment on, bb ranks "relay" above "custom".
+    // This address answers only inside a sandbox.
+    routeKind: "custom",
     availability() {
       const port = deps.listenPort();
       const availability = toAvailability(deps.status());
