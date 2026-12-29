@@ -43,7 +43,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { decorateTree } from "@/lib/machine-line";
+import { decorateTree, shortInstanceName } from "@/lib/machine-line";
 import {
   serviceLinks,
   type SandboxServiceLink,
@@ -567,7 +567,10 @@ function useSandbox(threadId: string | null): {
           setSandbox(result.sandbox);
           setConsoleUrl(result.consoleUrl);
           if (result.sandbox !== null) {
-            rememberSandbox(result.sandbox.name, result.consoleUrl);
+            rememberSandbox(
+              shortInstanceName(result.sandbox.name),
+              result.consoleUrl,
+            );
           }
           schedule(result.sandbox === null ? "missing" : "found");
         },

@@ -135,10 +135,17 @@ A sandbox that publishes a port carries a menu beside its state pill in the
 context row above the composer. The menu lists every published port as
 `<hostname>:<port>`. Each one opens over HTTPS.
 
-The thread's machine is named after its sandbox instance, so bb's machine line
-under the input reads `Unikraft Cloud (bbx-…)`, with the name linked to the
-instance in the Unikraft Cloud console once the organisation is known. The
-context row above the composer carries a pill with the sandbox's state.
+bb shows a short form of the instance name as the name of the machine. For the
+instance `bbx-thr-btngfu6amd`, the machine line under the input reads
+`Unikraft Cloud (btngfu6amd)`. The short name links to the instance in the
+Unikraft Cloud console once the organisation is known. The context row above the
+composer carries a pill with the sandbox's state.
+
+A sandbox that you create without a thread, such as with `bb environment create`,
+is named after the first 8 characters of its UUID: `Unikraft Cloud (ec699ee2)`.
+It has no link and no pill. To find its instance, run
+`bb unikraft-cloud sandbox list`.
+
 `bb unikraft-cloud sandbox <thread-id>` prints the same state and link on the
 command line.
 

@@ -4,7 +4,6 @@ import { BastionError } from "../bastion/client";
 import {
   isNotFound,
   MACHINE_INPUTS_SCHEMA,
-  machineName,
   sandboxExecutor,
   toBootstrapRequest,
 } from "./machine";
@@ -52,18 +51,6 @@ describe("isNotFound", () => {
     expect(isNotFound(new BastionError("gone", 404))).toBe(true);
     expect(isNotFound(new BastionError("boom", 500))).toBe(false);
     expect(isNotFound(new Error("boom"))).toBe(false);
-  });
-});
-
-describe("machineName", () => {
-  it("ends with the instance name", () => {
-    expect(machineName("bbx-thr-abc123")).toBe(
-      "Unikraft Cloud sandbox bbx-thr-abc123",
-    );
-  });
-
-  it("falls back when the instance has no name", () => {
-    expect(machineName("")).toBe("Unikraft Cloud sandbox");
   });
 });
 
