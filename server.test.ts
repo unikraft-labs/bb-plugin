@@ -572,6 +572,29 @@ describe("server access provider", () => {
   });
 });
 
+describe("sandbox ROM update", () => {
+  it("leaves the bastion to the bb server that has its tunnel", async () => {
+    const { harness } = await load({
+      ...externalSettings(bastion.url),
+      mode: "managed",
+      ukcToken: TOKEN,
+      ukcMetro: bastion.url,
+      sandboxRom: `index.unikraft.io/plugins/bb-sandbox@sha256:${"a".repeat(64)}`,
+    });
+    const lookup = "GET /v1/instances?details=true";
+
+    await harness.behavior.runSchedule("update-sandbox-rom");
+    expect(bastion.requests).not.toContain(lookup);
+
+    const service = await connectTunnel(harness);
+    await harness.behavior.runSchedule("update-sandbox-rom");
+    expect(bastion.requests).toContain(lookup);
+
+    service.controller.abort();
+    await service.done;
+  });
+});
+
 describe("settings rpc", () => {
   it("reads values and hides the secrets themselves", async () => {
     const { harness } = await load();

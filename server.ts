@@ -15,6 +15,7 @@ import {
   startBastion,
   stopBastion,
   ukcOrgFromToken,
+  updateSandboxRom,
 } from "./bastion/lifecycle";
 import {
   describeMissing,
@@ -418,6 +419,21 @@ export default async function plugin(bb: BbPluginApi) {
     await reload();
     await refreshHealth();
     publish();
+  });
+
+  bb.background.schedule("update-sandbox-rom", "*/5 * * * *", async () => {
+    await reload();
+    // Two bb servers that share a bastion can run different bb versions.
+    // Without the tunnel check, each one restarts it with its own ROM.
+    if (resolved === null || !tunnelConnected) return;
+    try {
+      await updateSandboxRom({
+        settings: resolved,
+        report: (text) => bb.log.info(text),
+      });
+    } catch (error) {
+      bb.log.warn(`could not update the sandbox ROM: ${describeError(error)}`);
+    }
   });
 
   async function start(): Promise<{ url: string; created: boolean }> {

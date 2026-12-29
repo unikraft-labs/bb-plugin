@@ -67,7 +67,7 @@ export const SETTING_DESCRIPTORS = {
     type: "string",
     label: "Sandbox ROM",
     description:
-      "Leave empty to use the ROM published for the bb version this server runs.",
+      "Leave empty to use the ROM published for the bb version this server runs. In managed mode, the bastion changes to a new ROM by itself when no sandbox runs.",
   },
   sandboxVcpus: {
     type: "number",

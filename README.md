@@ -45,7 +45,7 @@ Settings → Plugins → Unikraft Cloud Sandbox, or
 | Bastion image | `index.unikraft.io/plugins/bb-bastion:latest` | |
 | Bastion vCPUs / memory | 1 / 1024 MiB | |
 | Sandbox base image | `debian:latest` | Any image with a glibc dynamic loader and `/bin/sh`; `git`, `curl`, TLS roots and the Claude Code CLI come from the plugin ROM when the image lacks them, and the image's own copies win when present. |
-| Sandbox ROM | derived | Empty selects the ROM published for this bb version. |
+| Sandbox ROM | derived | Empty selects the ROM published for this bb version. The bastion [changes to a new ROM](#sandbox-rom-updates) by itself. |
 | Sandbox vCPUs / memory | 1 / 4096 MiB | Overridable per thread. |
 | Sandbox environment | `{}` | A JSON object added to every sandbox. |
 | Sandbox prepare commands | empty | Shell commands, one per line, run once in every new sandbox before its first turn. The base image already ships the Claude Code CLI. |
@@ -92,6 +92,24 @@ information is on the settings section, with the list of sandboxes.
 
 One bastion serves one bb server. In external mode, give each bb server its
 own bastion URL and token.
+
+## Sandbox ROM updates
+
+The sandbox ROM holds bb and the agent tools that a sandbox starts with. In
+managed mode, the plugin looks for a new ROM every five minutes. It finds one
+after a bb update, after a change to the **Sandbox ROM** setting, or when the
+ROM is built again under the same tag.
+
+The plugin then restarts the bastion with the new ROM, but only when no sandbox
+starts or runs. The restart takes a few seconds. The bastion keeps its URL, and
+sandboxes in standby wake as before. A sandbox keeps the ROM that it started
+with, so only new sandboxes get the new one.
+
+The ROM for a new bb version can come up to a day after that version. Until
+then, the bastion keeps the ROM that it has.
+
+The plugin can look only on `index.unikraft.io`. For a ROM in another registry,
+run `bb unikraft-cloud bastion stop`, then `bb unikraft-cloud bastion start`.
 
 ## First thread
 
