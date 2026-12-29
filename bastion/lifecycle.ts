@@ -1,5 +1,6 @@
 import type { ResolvedSettings } from "../configuration";
-import { BastionError, createBastionClient } from "./client";
+import { BastionError, createBastionClient, unwrap } from "./client";
+import { pinImage } from "./registry";
 import { type FetchLike } from "./transport";
 
 export const BASTION_INSTANCE_NAME = "bb-bastion";
@@ -12,11 +13,13 @@ export const SANDBOX_NAME_PREFIX = "bbx-";
 export const PROXY_HEARTBEAT_REWRITE_MS = 3_600_000;
 export const PROXY_WAKE_TIMEOUT = "10s";
 export const SWEEP_INTERVAL = "5m";
+export const SANDBOX_ROM_ENV = "BB_BASTION_SANDBOX_ROM";
 
 export interface UkcInstance {
   uuid: string;
   name: string;
   state: string;
+  env?: Record<string, string>;
   service_group?: { domains?: { fqdn?: string }[] };
 }
 
@@ -25,6 +28,7 @@ export interface BastionInstance {
   name: string;
   state: string;
   url: string | null;
+  rom: string | null;
 }
 
 export interface StartResult {
@@ -111,7 +115,6 @@ export function renderBastionConfig(settings: ResolvedSettings): string {
     `  metro: ${yamlString(settings.ukcMetro)}`,
     "sandbox:",
     `  image: ${yamlString(settings.sandbox.image)}`,
-    `  rom: ${yamlString(settings.sandbox.rom)}`,
     `  vcpus: ${settings.sandbox.vcpus}`,
     `  memory_mb: ${settings.sandbox.memoryMb}`,
     `  listen_port: ${settings.listenPort}`,
@@ -148,6 +151,9 @@ export function buildCreateRequest(
       UKC_TOKEN: settings.ukcToken,
       UKC_METRO: settings.ukcMetro,
       BASTION_TOKEN: settings.bastionToken,
+      // Not in the config ROM, because the platform does not return the
+      // contents of an inline ROM, and updateSandboxRom reads this value back.
+      [SANDBOX_ROM_ENV]: settings.sandbox.rom,
     },
     service_group: {
       services: [
@@ -228,6 +234,16 @@ async function ukcCall<T>(
   return envelope.data;
 }
 
+function toBastionInstance(instance: UkcInstance): BastionInstance {
+  return {
+    uuid: instance.uuid,
+    name: instance.name,
+    state: instance.state,
+    url: instanceUrl(instance),
+    rom: instance.env?.[SANDBOX_ROM_ENV] ?? null,
+  };
+}
+
 export async function findBastionInstance(
   options: LifecycleOptions,
 ): Promise<BastionInstance | null> {
@@ -240,13 +256,7 @@ export async function findBastionInstance(
     (candidate) =>
       candidate.name === BASTION_INSTANCE_NAME && candidate.state !== "deleted",
   );
-  if (instance === undefined) return null;
-  return {
-    uuid: instance.uuid,
-    name: instance.name,
-    state: instance.state,
-    url: instanceUrl(instance),
-  };
+  return instance === undefined ? null : toBastionInstance(instance);
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -284,6 +294,55 @@ export async function waitUntilReady(
   throw new BastionError(last, null);
 }
 
+async function waitUntilStopped(
+  options: LifecycleOptions,
+  rom: string,
+): Promise<void> {
+  const interval = options.pollIntervalMs ?? 500;
+  const sleep = options.sleep ?? defaultSleep;
+  for (let waited = 0; waited < 60_000; waited += interval) {
+    // The platform shows a changed environment only after the instance
+    // stops, so until then a health answer comes from the old process.
+    if ((await findBastionInstance(options))?.rom === rom) return;
+    await sleep(interval);
+  }
+  throw new UkcError(
+    "The bastion did not restart within a minute. Run `bb unikraft-cloud bastion start`.",
+    null,
+  );
+}
+
+async function waitAndWarm(
+  options: LifecycleOptions,
+  url: string,
+): Promise<void> {
+  options.report?.("Waiting for the bastion…");
+  await waitUntilReady(options, url);
+  if (!options.settings.templateEnabled) return;
+  options.report?.("Warming the sandbox template…");
+  const client = createBastionClient(
+    { bastionUrl: url, bastionToken: options.settings.bastionToken },
+    options.fetch,
+  );
+  await client.template.warmTemplate({ body: {} });
+}
+
+async function withPinnedRom(
+  options: LifecycleOptions,
+): Promise<ResolvedSettings> {
+  const { settings } = options;
+  const { rom } = settings.sandbox;
+  try {
+    const pinned = await pinImage(rom, settings.ukcToken, options.fetch);
+    return { ...settings, sandbox: { ...settings.sandbox, rom: pinned ?? rom } };
+  } catch (error) {
+    options.report?.(
+      `Using ${rom} without its digest: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return settings;
+  }
+}
+
 export async function startBastion(
   options: LifecycleOptions,
 ): Promise<StartResult> {
@@ -306,18 +365,13 @@ export async function startBastion(
       options,
       "POST",
       "/v1/instances",
-      buildCreateRequest(settings),
+      buildCreateRequest(await withPinnedRom(options)),
     );
     const record = data.instances?.[0];
     if (record === undefined) {
       throw new UkcError("Unikraft Cloud created no instance.", null);
     }
-    instance = {
-      uuid: record.uuid,
-      name: record.name,
-      state: record.state,
-      url: instanceUrl(record),
-    };
+    instance = toBastionInstance(record);
     created = true;
   } else {
     report?.("Reusing the bastion instance…");
@@ -336,19 +390,48 @@ export async function startBastion(
     );
   }
 
-  report?.("Waiting for the bastion…");
-  await waitUntilReady(options, instance.url);
-
-  if (settings.templateEnabled) {
-    report?.("Warming the sandbox template…");
-    const client = createBastionClient(
-      { bastionUrl: instance.url, bastionToken: settings.bastionToken },
-      options.fetch,
-    );
-    await client.template.warmTemplate({ body: {} });
-  }
+  await waitAndWarm(options, instance.url);
 
   return { uuid: instance.uuid, url: instance.url, created };
+}
+
+export async function updateSandboxRom(
+  options: LifecycleOptions,
+): Promise<void> {
+  const { settings } = options;
+  if (settings.mode === "external") return;
+  const rom = await pinImage(
+    settings.sandbox.rom,
+    settings.ukcToken,
+    options.fetch,
+  );
+  if (rom === null) return;
+
+  const instance = await findBastionInstance(options);
+  if (instance === null || instance.url === null) return;
+  if (instance.state !== "running" || instance.rom === rom) return;
+
+  const client = createBastionClient(
+    { bastionUrl: instance.url, bastionToken: settings.bastionToken },
+    options.fetch,
+  );
+  // The restart cuts the connection of each sandbox that starts or runs.
+  const { sandboxes } = unwrap(await client.sandboxes.listSandboxes());
+  if (sandboxes.some(({ state }) => state === "creating" || state === "running")) {
+    return;
+  }
+
+  options.report?.(
+    `Restarting the bastion with the sandbox ROM ${settings.sandbox.rom} (${rom})…`,
+  );
+  const target = { uuid: instance.uuid };
+  await ukcCall<unknown>(options, "PATCH", "/v1/instances", [
+    { ...target, prop: "env", op: "add", value: { [SANDBOX_ROM_ENV]: rom } },
+  ]);
+  await ukcCall<unknown>(options, "PUT", "/v1/instances/stop", [target]);
+  await ukcCall<unknown>(options, "PUT", "/v1/instances/start", [target]);
+  await waitUntilStopped(options, rom);
+  await waitAndWarm(options, instance.url);
 }
 
 export async function stopBastion(

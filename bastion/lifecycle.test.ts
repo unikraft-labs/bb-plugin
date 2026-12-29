@@ -10,7 +10,15 @@ import {
   consoleInstanceUrl,
   ukcBaseUrl,
   ukcOrgFromToken,
+  updateSandboxRom,
 } from "./lifecycle";
+
+const ROM = "index.unikraft.io/plugins/bb-sandbox:0.43.1";
+const DIGEST = `sha256:${"a".repeat(64)}`;
+const PINNED_ROM = `index.unikraft.io/plugins/bb-sandbox@${DIGEST}`;
+const OLD_ROM = "index.unikraft.io/plugins/bb-sandbox@sha256:b";
+const MANIFEST =
+  "https://index.unikraft.io/v2/plugins/bb-sandbox/manifests/0.43.1";
 
 function settings(overrides: Partial<ResolvedSettings> = {}): ResolvedSettings {
   return {
@@ -25,7 +33,7 @@ function settings(overrides: Partial<ResolvedSettings> = {}): ResolvedSettings {
     bastionMemoryMb: 1024,
     sandbox: {
       image: "debian:latest",
-      rom: "index.unikraft.io/plugins/bb-sandbox:0.43.1",
+      rom: ROM,
       vcpus: 1,
       memoryMb: 4096,
       extraEnv: {},
@@ -93,6 +101,14 @@ const HEALTH = json({
   },
 });
 
+
+function manifest(): Response {
+  return new Response(null, {
+    status: 200,
+    headers: { "docker-content-digest": DIGEST },
+  });
+}
+
 describe("ukcBaseUrl", () => {
   it("builds the metro endpoint", () => {
     expect(ukcBaseUrl("fra")).toBe("https://api.fra.unikraft.cloud");
@@ -155,6 +171,7 @@ describe("buildCreateRequest", () => {
       UKC_TOKEN: "ukc-token",
       UKC_METRO: "fra",
       BASTION_TOKEN: "bastion-token",
+      BB_BASTION_SANDBOX_ROM: ROM,
     });
     expect(request.service_group.services[0]).toEqual({
       port: 443,
@@ -181,6 +198,7 @@ describe("findBastionInstance", () => {
       name: BASTION_INSTANCE_NAME,
       state: "running",
       url: "https://bb-bastion-abc.fra0.unikraft.app",
+      rom: null,
     });
   });
 
@@ -208,6 +226,7 @@ describe("startBastion", () => {
         listed = true;
         return json(body);
       }
+      if (call.url === MANIFEST) return manifest();
       if (call.url.endsWith("/v1/instances") && call.method === "POST") {
         return json({ status: "success", op_time_us: 1, data: { instances: [INSTANCE] } });
       }
@@ -229,7 +248,11 @@ describe("startBastion", () => {
       created: true,
     });
     const paths = calls.map((call) => `${call.method} ${call.url}`);
-    expect(paths).toContain("POST https://api.fra.unikraft.cloud/v1/instances");
+    const create = calls.find((call) => call.url.endsWith("/v1/instances"));
+    expect(create?.method).toBe("POST");
+    expect(create?.body).toMatchObject({
+      env: { BB_BASTION_SANDBOX_ROM: PINNED_ROM },
+    });
     expect(paths).toContain(
       "POST https://bb-bastion-abc.fra0.unikraft.app/v1/template/warm",
     );
@@ -275,6 +298,25 @@ describe("startBastion", () => {
     expect(start?.body).toEqual([{ uuid: "instance-uuid" }]);
   });
 
+  it("creates the bastion with the plain tag when the registry fails", async () => {
+    const calls: Call[] = [];
+    const fetchImpl = router((call) => {
+      if (call.url === MANIFEST) return new Response(null, { status: 500 });
+      if (call.url.includes("/v1/instances?details")) {
+        return json({ status: "success", op_time_us: 1, data: { instances: [] } });
+      }
+      if (call.url.endsWith("/v1/health")) return HEALTH.clone();
+      return json({ status: "success", op_time_us: 1, data: { instances: [INSTANCE] } });
+    }, calls);
+    await startBastion({
+      settings: settings(),
+      fetch: fetchImpl,
+      sleep: async () => {},
+    });
+    const create = calls.find((call) => call.url.endsWith("/v1/instances"));
+    expect(create?.body).toMatchObject({ env: { BB_BASTION_SANDBOX_ROM: ROM } });
+  });
+
   it("retries health until the bastion answers", async () => {
     let attempts = 0;
     const fetchImpl = router((call) => {
@@ -312,6 +354,125 @@ describe("startBastion", () => {
       created: false,
     });
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("updateSandboxRom", () => {
+  interface Scene {
+    settings?: Partial<ResolvedSettings>;
+    rom?: string;
+    published?: boolean;
+    sandboxes?: string[];
+    instances?: unknown[];
+  }
+
+  function platform(scene: Scene, calls: Call[]) {
+    let rom = scene.rom;
+    let patched = rom;
+    return router((call) => {
+      if (call.url === MANIFEST) {
+        return scene.published === false
+          ? new Response(null, { status: 404 })
+          : manifest();
+      }
+      if (call.url.includes("/v1/instances?details")) {
+        const env = rom === undefined ? {} : { BB_BASTION_SANDBOX_ROM: rom };
+        return json({
+          status: "success",
+          op_time_us: 1,
+          data: { instances: scene.instances ?? [{ ...INSTANCE, env }] },
+        });
+      }
+      if (call.method === "PATCH") {
+        const [change] = call.body as { value: Record<string, string> }[];
+        patched = change?.value.BB_BASTION_SANDBOX_ROM;
+      }
+      if (call.url.endsWith("/v1/instances/stop")) rom = patched;
+      if (call.url.endsWith("/v1/health")) return HEALTH.clone();
+      if (call.url.endsWith("/v1/sandboxes")) {
+        const sandboxes = (scene.sandboxes ?? []).map((state) => ({ state }));
+        return json({ status: "success", op_time_us: 1, data: { sandboxes } });
+      }
+      return json({ status: "success", op_time_us: 1, data: {} });
+    }, calls);
+  }
+
+  async function update(scene: Scene): Promise<Call[]> {
+    const calls: Call[] = [];
+    await updateSandboxRom({
+      settings: settings(scene.settings),
+      fetch: platform(scene, calls),
+      sleep: async () => {},
+    });
+    return calls;
+  }
+
+  it.each([
+    ["another build", { rom: OLD_ROM }],
+    ["a ROM that its environment does not name", {}],
+    [
+      "another build and sandboxes that do not run",
+      { rom: OLD_ROM, sandboxes: ["standby", "stopped"] },
+    ],
+  ])("restarts in place a bastion that has %s", async (_name, scene: Scene) => {
+    const calls = await update(scene);
+    const changes = calls.filter((call) => !["GET", "HEAD"].includes(call.method));
+    expect(changes.map(({ method, url, body }) => [method, url, body])).toEqual([
+      [
+        "PATCH",
+        "https://api.fra.unikraft.cloud/v1/instances",
+        [
+          {
+            uuid: "instance-uuid",
+            prop: "env",
+            op: "add",
+            value: { BB_BASTION_SANDBOX_ROM: PINNED_ROM },
+          },
+        ],
+      ],
+      [
+        "PUT",
+        "https://api.fra.unikraft.cloud/v1/instances/stop",
+        [{ uuid: "instance-uuid" }],
+      ],
+      [
+        "PUT",
+        "https://api.fra.unikraft.cloud/v1/instances/start",
+        [{ uuid: "instance-uuid" }],
+      ],
+      ["POST", "https://bb-bastion-abc.fra0.unikraft.app/v1/template/warm", {}],
+    ]);
+  });
+
+  it.each<[string, Scene]>([
+    ["it has the published build", { rom: PINNED_ROM }],
+    [
+      "it has the build that the setting names by digest",
+      {
+        rom: PINNED_ROM,
+        settings: { sandbox: { ...settings().sandbox, rom: `${ROM}@${DIGEST}` } },
+      },
+    ],
+    ["a sandbox runs", { sandboxes: ["standby", "running"] }],
+    ["a sandbox starts", { sandboxes: ["creating"] }],
+    ["the ROM is not published", { published: false }],
+    ["nobody started it", { instances: [] }],
+    [
+      "the user stopped it",
+      { instances: [{ ...INSTANCE, state: "stopped" }] },
+    ],
+    [
+      "the ROM is in another registry",
+      { settings: { sandbox: { ...settings().sandbox, rom: "ghcr.io/acme/rom:1" } } },
+    ],
+    [
+      "the user runs it",
+      { settings: { mode: "external", bastionUrl: "https://bastion.example" } },
+    ],
+  ])("leaves the bastion alone when %s", async (_name, scene) => {
+    const calls = await update(scene);
+    expect(calls.filter((call) => !["GET", "HEAD"].includes(call.method))).toEqual([]);
+    expect(calls.filter((call) => call.url.includes("ghcr.io"))).toEqual([]);
   });
 });
 
