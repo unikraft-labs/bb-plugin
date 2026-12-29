@@ -41,6 +41,8 @@ bb unikraft-cloud status
 - `org` is the organisation console links point at, read from the Unikraft
   Cloud token unless the Organisation setting names one.
 - `ready` is the bastion's own health check.
+- `update` shows only when the bastion waits to restart with changed settings or
+  a new sandbox ROM. It restarts by itself when no sandbox starts or runs.
 - `tunnel` must be `connected` before a thread can start: it is the connection
   the bastion uses to reach this bb server.
 
@@ -91,10 +93,11 @@ they cannot be changed afterwards without a new thread.
 
 - `bastion stop` deletes the bastion instance only. Threads whose sandboxes are
   in standby cannot run until it is started again.
-- Do not restart the bastion after a bb update. In managed mode, the plugin
-  restarts it with the new sandbox ROM when no sandbox starts or runs. To see
-  if it did, look for `Restarting the bastion` in
-  `bb plugin logs unikraft-cloud`.
+- Do not restart the bastion after a bb update or a change to a sandbox
+  setting. In managed mode, the plugin restarts it when no sandbox starts or
+  runs. To see if it did, look for `Restarting the bastion` in
+  `bb plugin logs unikraft-cloud`. Only a new bastion image, bastion size or
+  bastion token needs `bastion stop`, then `bastion start`.
 - `sandbox delete-all` is destructive and irreversible: it deletes the
   filesystem of every sandbox, including ones with live threads. Ask before
   you run it with `--yes`.

@@ -42,10 +42,10 @@ Settings → Plugins → Unikraft Cloud Sandbox, or
 | Organisation | from the token | The organisation console links point at. Managed mode reads it from the Unikraft Cloud token; set it by hand in external mode, or when the token names another organisation. |
 | Bastion URL | — | Filled in by managed mode; required in external mode. |
 | Bastion token | generated | Bearer token for the bastion's control API. Secret. |
-| Bastion image | `index.unikraft.io/plugins/bb-bastion:latest` | |
-| Bastion vCPUs / memory | 1 / 1024 MiB | |
+| Bastion image | `index.unikraft.io/plugins/bb-bastion:latest` | Applies after you stop and start the bastion. |
+| Bastion vCPUs / memory | 1 / 1024 MiB | Applies after you stop and start the bastion. |
 | Sandbox base image | `debian:latest` | Any image with a glibc dynamic loader and `/bin/sh`; `git`, `curl`, TLS roots and the Claude Code CLI come from the plugin ROM when the image lacks them, and the image's own copies win when present. |
-| Sandbox ROM | derived | Empty selects the ROM published for this bb version. The bastion [changes to a new ROM](#sandbox-rom-updates) by itself. |
+| Sandbox ROM | derived | Empty selects the ROM published for this bb version. The bastion [changes to a new ROM](#updates-of-the-bastion) by itself. |
 | Sandbox vCPUs / memory | 1 / 4096 MiB | Overridable per thread. |
 | Sandbox environment | `{}` | A JSON object added to every sandbox. |
 | Sandbox prepare commands | empty | Shell commands, one per line, run once in every new sandbox before its first turn. The base image already ships the Claude Code CLI. |
@@ -56,8 +56,9 @@ Settings → Plugins → Unikraft Cloud Sandbox, or
 | Sandbox listen port | 7443 | The loopback port a sandbox's daemon dials. |
 
 bb shows these settings as a form on the plugin page. Secret fields are
-write-only. A setting change reloads the plugin. In managed mode, if the bastion
-token is empty, the plugin makes a new one.
+write-only. In managed mode, if the bastion token is empty, the plugin makes a
+new one. A change to a sandbox setting [restarts the
+bastion](#updates-of-the-bastion).
 
 ## Server routes
 
@@ -93,23 +94,31 @@ information is on the settings section, with the list of sandboxes.
 One bastion serves one bb server. In external mode, give each bb server its
 own bastion URL and token.
 
-## Sandbox ROM updates
+## Updates of the bastion
 
-The sandbox ROM holds bb and the agent tools that a sandbox starts with. In
-managed mode, the plugin looks for a new ROM every five minutes. It finds one
-after a bb update, after a change to the **Sandbox ROM** setting, or when the
-ROM is built again under the same tag.
+In managed mode, the plugin restarts the bastion when its settings or its
+sandbox ROM are old. It does this only when no sandbox starts or runs. Until
+then, `bb unikraft-cloud status` and the settings section show that an update
+waits. The restart takes a few seconds. The bastion keeps its URL, and sandboxes
+in standby wake as before.
 
-The plugin then restarts the bastion with the new ROM, but only when no sandbox
-starts or runs. The restart takes a few seconds. The bastion keeps its URL, and
-sandboxes in standby wake as before. A sandbox keeps the ROM that it started
-with, so only new sandboxes get the new one.
+A sandbox keeps the settings and the ROM that it started with, so only new
+sandboxes get the new ones.
 
-The ROM for a new bb version can come up to a day after that version. Until
-then, the bastion keeps the ROM that it has.
+**Settings.** A change applies within a minute when no sandbox runs. This is
+true for each sandbox setting, for the template and the listen port, and for a
+new Unikraft Cloud token of the same organisation. A new bastion image, bastion
+size or bastion token applies only after you run
+`bb unikraft-cloud bastion stop`, then `bb unikraft-cloud bastion start`.
 
-The plugin can look only on `index.unikraft.io`. For a ROM in another registry,
-run `bb unikraft-cloud bastion stop`, then `bb unikraft-cloud bastion start`.
+**Sandbox ROM.** The sandbox ROM holds bb and the agent tools that a sandbox
+starts with. The plugin looks for a new ROM every five minutes. It finds one
+after a bb update, or when the ROM is built again under the same tag. The ROM
+for a new bb version can come up to a day after that version. Until then, the
+bastion keeps the ROM that it has.
+
+The plugin can look only on `index.unikraft.io`. When you build a ROM again
+under the same tag in another registry, stop and start the bastion.
 
 ## First thread
 

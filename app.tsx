@@ -121,6 +121,9 @@ function StatusLine({ status }: { status: BastionStatus | null }) {
             : ` · template ${status.template.state}`}
         </p>
       )}
+      {status.pendingUpdate === null ? null : (
+        <p className="text-xs text-muted-foreground">{status.pendingUpdate}</p>
+      )}
       {status.message === null ? null : (
         <p className="text-xs text-amber-600 dark:text-amber-400">
           {status.message}

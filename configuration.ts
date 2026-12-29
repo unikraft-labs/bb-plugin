@@ -58,17 +58,20 @@ export const SETTING_DESCRIPTORS = {
   bastionImage: {
     type: "string",
     label: "Bastion image",
+    description: "A change applies after you stop and start the bastion.",
     default: "index.unikraft.io/plugins/bb-bastion:latest",
   },
   bastionVcpus: {
     type: "number",
     label: "Bastion vCPUs",
+    description: "A change applies after you stop and start the bastion.",
     default: 1,
     experimental_schema: z.number().int().min(1),
   },
   bastionMemoryMb: {
     type: "number",
     label: "Bastion memory (MiB)",
+    description: "A change applies after you stop and start the bastion.",
     default: 1024,
     experimental_schema: z.number().int().min(128),
   },
