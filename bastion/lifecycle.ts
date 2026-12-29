@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ResolvedSettings } from "../configuration";
 import { BastionError, createBastionClient, unwrap } from "./client";
 import { pinImage } from "./registry";
@@ -10,10 +11,12 @@ export const BASTION_CONFIG_FILE = "config.yaml";
 export const BASTION_INTERNAL_PORT = 8080;
 export const BASTION_PUBLIC_PORT = 443;
 export const SANDBOX_NAME_PREFIX = "bbx-";
+const TEMPLATE_NAME_PREFIX = `${SANDBOX_NAME_PREFIX}tpl-`;
 export const PROXY_HEARTBEAT_REWRITE_MS = 3_600_000;
 export const PROXY_WAKE_TIMEOUT = "10s";
 export const SWEEP_INTERVAL = "5m";
 export const SANDBOX_ROM_ENV = "BB_BASTION_SANDBOX_ROM";
+export const CONFIG_HASH_ENV = "BB_PLUGIN_CONFIG_HASH";
 
 export interface UkcInstance {
   uuid: string;
@@ -28,7 +31,7 @@ export interface BastionInstance {
   name: string;
   state: string;
   url: string | null;
-  rom: string | null;
+  env: Record<string, string>;
 }
 
 export interface StartResult {
@@ -40,6 +43,8 @@ export interface StartResult {
 export interface StopResult {
   deleted: boolean;
 }
+
+export type SyncResult = "current" | "waiting" | "restarted";
 
 export interface LifecycleOptions {
   settings: ResolvedSettings;
@@ -137,6 +142,36 @@ export function renderBastionConfig(settings: ResolvedSettings): string {
   return `${lines.join("\n")}\n`;
 }
 
+function bastionEnv(settings: ResolvedSettings): Record<string, string> {
+  return {
+    UKC_TOKEN: settings.ukcToken,
+    UKC_METRO: settings.ukcMetro,
+    BASTION_TOKEN: settings.bastionToken,
+    [SANDBOX_ROM_ENV]: settings.sandbox.rom,
+    // The platform does not return the contents of an inline ROM, and it masks
+    // the value of a token, so syncBastion compares this hash to find a changed
+    // setting.
+    [CONFIG_HASH_ENV]: createHash("sha256")
+      .update(settings.ukcToken)
+      .update(renderBastionConfig(settings))
+      .digest("hex"),
+  };
+}
+
+function configRom(settings: ResolvedSettings): Record<string, unknown> {
+  return {
+    name: BASTION_CONFIG_ROM_NAME,
+    at: BASTION_CONFIG_MOUNT,
+    files: [
+      {
+        path: BASTION_CONFIG_FILE,
+        encoding: "text",
+        data: renderBastionConfig(settings),
+      },
+    ],
+  };
+}
+
 export function buildCreateRequest(
   settings: ResolvedSettings,
 ): Record<string, unknown> {
@@ -147,14 +182,7 @@ export function buildCreateRequest(
     memory_mb: settings.bastionMemoryMb,
     autostart: true,
     restart_policy: "always",
-    env: {
-      UKC_TOKEN: settings.ukcToken,
-      UKC_METRO: settings.ukcMetro,
-      BASTION_TOKEN: settings.bastionToken,
-      // Not in the config ROM, because the platform does not return the
-      // contents of an inline ROM, and updateSandboxRom reads this value back.
-      [SANDBOX_ROM_ENV]: settings.sandbox.rom,
-    },
+    env: bastionEnv(settings),
     service_group: {
       services: [
         {
@@ -164,19 +192,7 @@ export function buildCreateRequest(
         },
       ],
     },
-    roms: [
-      {
-        name: BASTION_CONFIG_ROM_NAME,
-        at: BASTION_CONFIG_MOUNT,
-        files: [
-          {
-            path: BASTION_CONFIG_FILE,
-            encoding: "text",
-            data: renderBastionConfig(settings),
-          },
-        ],
-      },
-    ],
+    roms: [configRom(settings)],
   };
 }
 
@@ -240,7 +256,7 @@ function toBastionInstance(instance: UkcInstance): BastionInstance {
     name: instance.name,
     state: instance.state,
     url: instanceUrl(instance),
-    rom: instance.env?.[SANDBOX_ROM_ENV] ?? null,
+    env: instance.env ?? {},
   };
 }
 
@@ -294,16 +310,21 @@ export async function waitUntilReady(
   throw new BastionError(last, null);
 }
 
-async function waitUntilStopped(
-  options: LifecycleOptions,
-  rom: string,
-): Promise<void> {
+function runs(instance: BastionInstance, settings: ResolvedSettings): boolean {
+  const env = bastionEnv(settings);
+  return [SANDBOX_ROM_ENV, CONFIG_HASH_ENV].every(
+    (key) => instance.env[key] === env[key],
+  );
+}
+
+async function waitUntilStopped(options: LifecycleOptions): Promise<void> {
   const interval = options.pollIntervalMs ?? 500;
   const sleep = options.sleep ?? defaultSleep;
   for (let waited = 0; waited < 60_000; waited += interval) {
     // The platform shows a changed environment only after the instance
     // stops, so until then a health answer comes from the old process.
-    if ((await findBastionInstance(options))?.rom === rom) return;
+    const instance = await findBastionInstance(options);
+    if (instance !== null && runs(instance, options.settings)) return;
     await sleep(interval);
   }
   throw new UkcError(
@@ -395,21 +416,24 @@ export async function startBastion(
   return { uuid: instance.uuid, url: instance.url, created };
 }
 
-export async function updateSandboxRom(
+export async function syncBastion(
   options: LifecycleOptions,
-): Promise<void> {
+): Promise<SyncResult> {
   const { settings } = options;
-  if (settings.mode === "external") return;
-  const rom = await pinImage(
+  if (settings.mode === "external") return "current";
+  const published = await pinImage(
     settings.sandbox.rom,
     settings.ukcToken,
     options.fetch,
   );
-  if (rom === null) return;
 
   const instance = await findBastionInstance(options);
-  if (instance === null || instance.url === null) return;
-  if (instance.state !== "running" || instance.rom === rom) return;
+  if (instance === null || instance.url === null) return "current";
+  if (instance.state !== "running") return "current";
+  const rom = published ?? instance.env[SANDBOX_ROM_ENV];
+  if (rom === undefined) return "current";
+  const wanted = { ...settings, sandbox: { ...settings.sandbox, rom } };
+  if (runs(instance, wanted)) return "current";
 
   const client = createBastionClient(
     { bastionUrl: instance.url, bastionToken: settings.bastionToken },
@@ -417,21 +441,26 @@ export async function updateSandboxRom(
   );
   // The restart cuts the connection of each sandbox that starts or runs.
   const { sandboxes } = unwrap(await client.sandboxes.listSandboxes());
-  if (sandboxes.some(({ state }) => state === "creating" || state === "running")) {
-    return;
-  }
+  const busy = sandboxes.some(
+    ({ name, state }) =>
+      !name.startsWith(TEMPLATE_NAME_PREFIX) &&
+      (state === "creating" || state === "running"),
+  );
+  if (busy) return "waiting";
 
   options.report?.(
-    `Restarting the bastion with the sandbox ROM ${settings.sandbox.rom} (${rom})…`,
+    `Restarting the bastion with the saved settings and the sandbox ROM ${rom}…`,
   );
   const target = { uuid: instance.uuid };
   await ukcCall<unknown>(options, "PATCH", "/v1/instances", [
-    { ...target, prop: "env", op: "add", value: { [SANDBOX_ROM_ENV]: rom } },
+    { ...target, prop: "env", op: "add", value: bastionEnv(wanted) },
+    { ...target, prop: "roms", op: "set", value: [configRom(wanted)] },
   ]);
   await ukcCall<unknown>(options, "PUT", "/v1/instances/stop", [target]);
   await ukcCall<unknown>(options, "PUT", "/v1/instances/start", [target]);
-  await waitUntilStopped(options, rom);
+  await waitUntilStopped({ ...options, settings: wanted });
   await waitAndWarm(options, instance.url);
+  return "restarted";
 }
 
 export async function stopBastion(

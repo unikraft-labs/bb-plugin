@@ -18,7 +18,7 @@ export async function pinImage(
 ): Promise<string | null> {
   // The request sends the Unikraft Cloud token, and another registry must not
   // get it.
-  if (!reference.startsWith(`${REGISTRY}/`)) return null;
+  if (!reference.startsWith(`${REGISTRY}/`)) return reference;
   const [name = "", pinned] = reference.slice(REGISTRY.length + 1).split("@");
   const colon = name.lastIndexOf(":");
   const repository = colon === -1 ? name : name.slice(0, colon);

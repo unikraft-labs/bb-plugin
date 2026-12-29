@@ -5,7 +5,7 @@ import {
   makeHostResponse,
   type FakePluginHost,
 } from "@get-bb/plugin-sdk/testing";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import { TUNNEL_SUBPROTOCOL } from "./tunnel/mux";
 import plugin, {
@@ -572,7 +572,7 @@ describe("server access provider", () => {
   });
 });
 
-describe("sandbox ROM update", () => {
+describe("bastion update", () => {
   it("leaves the bastion to the bb server that has its tunnel", async () => {
     const { harness } = await load({
       ...externalSettings(bastion.url),
@@ -581,14 +581,22 @@ describe("sandbox ROM update", () => {
       ukcMetro: bastion.url,
       sandboxRom: `index.unikraft.io/plugins/bb-sandbox@sha256:${"a".repeat(64)}`,
     });
-    const lookup = "GET /v1/instances?details=true";
+    const lookups = () =>
+      bastion.requests.filter(
+        (request) => request === "GET /v1/instances?details=true",
+      ).length;
 
     await harness.behavior.runSchedule("update-sandbox-rom");
-    expect(bastion.requests).not.toContain(lookup);
+    expect(lookups()).toBe(0);
 
     const service = await connectTunnel(harness);
+    await vi.waitFor(() => expect(lookups()).toBe(1));
     await harness.behavior.runSchedule("update-sandbox-rom");
-    expect(bastion.requests).toContain(lookup);
+    expect(lookups()).toBe(2);
+
+    await harness.behavior.setSettings({ sandboxMemoryMb: 2048 });
+    await vi.waitFor(() => expect(lookups()).toBe(3));
+    expect(bastion.tunnels).toHaveLength(1);
 
     service.controller.abort();
     await service.done;

@@ -14,8 +14,8 @@ import {
   consoleInstanceUrl,
   startBastion,
   stopBastion,
+  syncBastion,
   ukcOrgFromToken,
-  updateSandboxRom,
 } from "./bastion/lifecycle";
 import {
   describeMissing,
@@ -37,6 +37,9 @@ export const DISPLACED_MESSAGE =
   "Another bb server uses this bastion with the same token and took its tunnel. " +
   "A bastion serves one bb server. Start a separate bastion for this server, " +
   "or select Start bastion to take this one back.";
+
+const PENDING_UPDATE_MESSAGE =
+  "The bastion restarts with the saved settings and sandbox ROM when no sandbox runs.";
 
 const sandboxSchema = z.object({
   id: z.string(),
@@ -60,6 +63,7 @@ const statusSchema = z.object({
   message: z.string().nullable(),
   bastionUrl: z.string(),
   tunnelConnected: z.boolean(),
+  pendingUpdate: z.string().nullable(),
   ready: z.boolean(),
   version: z.string().nullable(),
   metro: z.string().nullable(),
@@ -182,6 +186,8 @@ export default async function plugin(bb: BbPluginApi) {
   let restartTunnel: (() => void) | null = null;
   // Wakes a displaced tunnel; only Start and settings changes call it.
   let resumeTunnel: (() => void) | null = null;
+  let updateWaiting = false;
+  let lastSync = Promise.resolve();
 
   async function readBbVersion(): Promise<string> {
     if (bbVersion !== "") return bbVersion;
@@ -312,6 +318,7 @@ export default async function plugin(bb: BbPluginApi) {
       message: state.kind === "ready" ? null : state.message,
       bastionUrl: resolved?.bastionUrl ?? "",
       tunnelConnected,
+      pendingUpdate: updateWaiting ? PENDING_UPDATE_MESSAGE : null,
       ready: health?.ready ?? false,
       version: health?.version ?? null,
       metro: health?.metro ?? null,
@@ -339,16 +346,20 @@ export default async function plugin(bb: BbPluginApi) {
     listenPort: () => resolved?.listenPort ?? null,
   });
 
-  settings.onChange((next) => {
+  settings.onChange((next, prev) => {
     // The token write fires onChange again, and that call does the reload.
     if (lacksBastionToken(next)) {
       void createBastionToken();
       return;
     }
+    const newConnection = (["mode", "bastionUrl", "bastionToken"] as const).some(
+      (key) => next[key] !== prev[key],
+    );
     void (async () => {
       await reload();
-      restartTunnel?.();
+      if (newConnection || resolved === null) restartTunnel?.();
       resumeTunnel?.();
+      void sync();
       await refreshHealth();
       bb.experimental_serverAccess.recheck();
       publish();
@@ -381,6 +392,7 @@ export default async function plugin(bb: BbPluginApi) {
             if (connected) tunnelDisplaced = false;
             bb.experimental_serverAccess.recheck();
             publish();
+            if (connected) void sync();
           },
           onDisplaced: () => {
             tunnelDisplaced = true;
@@ -417,24 +429,36 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.background.schedule("refresh-bastion-health", "* * * * *", async () => {
     await reload();
+    if (updateWaiting) await sync();
     await refreshHealth();
     publish();
   });
 
   bb.background.schedule("update-sandbox-rom", "*/5 * * * *", async () => {
     await reload();
-    // Two bb servers that share a bastion can run different bb versions.
-    // Without the tunnel check, each one restarts it with its own ROM.
+    await sync();
+  });
+
+  function sync(): Promise<void> {
+    lastSync = lastSync.then(syncOnce);
+    return lastSync;
+  }
+
+  async function syncOnce(): Promise<void> {
+    // Two bb servers that share a bastion can have different settings and bb
+    // versions. Without the tunnel check, each one restarts it with its own.
     if (resolved === null || !tunnelConnected) return;
     try {
-      await updateSandboxRom({
+      const result = await syncBastion({
         settings: resolved,
         report: (text) => bb.log.info(text),
       });
+      updateWaiting = result === "waiting";
     } catch (error) {
-      bb.log.warn(`could not update the sandbox ROM: ${describeError(error)}`);
+      bb.log.warn(`could not update the bastion: ${describeError(error)}`);
     }
-  });
+    publish();
+  }
 
   async function start(): Promise<{ url: string; created: boolean }> {
     if (resolved === null) throw new Error(describeMissing(missing));
@@ -459,6 +483,7 @@ export default async function plugin(bb: BbPluginApi) {
     });
     if (resolved.mode === "managed") await rememberBastionUrl("");
     restartTunnel?.();
+    updateWaiting = false;
     health = null;
     healthError = null;
     bb.experimental_serverAccess.recheck();
@@ -563,6 +588,9 @@ export default async function plugin(bb: BbPluginApi) {
       lines.push(
         `sandboxes     ${view.counts.total} total, ${view.counts.running} running, ${view.counts.standby} standby`,
       );
+    }
+    if (view.pendingUpdate !== null) {
+      lines.push(`update        ${view.pendingUpdate}`);
     }
     if (view.message !== null) lines.push(`note          ${view.message}`);
     if (view.error !== null) lines.push(`error         ${view.error}`);

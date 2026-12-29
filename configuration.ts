@@ -1,6 +1,21 @@
 import type { PluginSettingDescriptor } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
+const GO_DURATION =
+  /^\+?(?:0|(?:(?:\d+\.?\d*|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+)$/u;
+
+function isDuration(value: string): boolean {
+  return GO_DURATION.test(value);
+}
+
+function isPositiveDuration(value: string): boolean {
+  return isDuration(value) && /[1-9]/u.test(value);
+}
+
+function blankOr(check: (value: string) => boolean) {
+  return (value: string) => value.trim() === "" || check(value.trim());
+}
+
 export const SETTING_DESCRIPTORS = {
   mode: {
     type: "select",
@@ -43,17 +58,20 @@ export const SETTING_DESCRIPTORS = {
   bastionImage: {
     type: "string",
     label: "Bastion image",
+    description: "A change applies after you stop and start the bastion.",
     default: "index.unikraft.io/plugins/bb-bastion:latest",
   },
   bastionVcpus: {
     type: "number",
     label: "Bastion vCPUs",
+    description: "A change applies after you stop and start the bastion.",
     default: 1,
     experimental_schema: z.number().int().min(1),
   },
   bastionMemoryMb: {
     type: "number",
     label: "Bastion memory (MiB)",
+    description: "A change applies after you stop and start the bastion.",
     default: 1024,
     experimental_schema: z.number().int().min(128),
   },
@@ -102,12 +120,18 @@ export const SETTING_DESCRIPTORS = {
     description:
       "How long the prepare commands may run before the sandbox is given up on, as a Go duration.",
     default: "5m",
+    experimental_schema: z
+      .string()
+      .refine(
+        blankOr(isPositiveDuration),
+        "Enter a duration longer than zero, such as 5m or 90s.",
+      ),
   },
   sandboxCooldownMs: {
     type: "number",
     label: "Scale-to-zero cooldown (ms)",
     default: 5000,
-    experimental_schema: z.number().int().min(0),
+    experimental_schema: z.number().int().min(1),
   },
   sandboxTtl: {
     type: "string",
@@ -115,6 +139,9 @@ export const SETTING_DESCRIPTORS = {
     description:
       "How long a stopped sandbox survives before Unikraft Cloud deletes it, as a Go duration.",
     default: "168h",
+    experimental_schema: z
+      .string()
+      .refine(blankOr(isDuration), "Enter a duration, such as 168h or 90m."),
   },
   templateEnabled: {
     type: "boolean",
@@ -205,12 +232,28 @@ export const SETTING_LABELS: Record<string, string> = {
   bastionUrl: "Bastion URL",
   bastionToken: "Bastion token",
   sandboxRom: "Sandbox ROM",
-  sandboxExtraEnv: "Sandbox environment",
+};
+
+const INVALID_SETTINGS: Record<string, string> = {
+  sandboxExtraEnv: "Sandbox environment must be a JSON object of strings.",
+  sandboxPrepareTimeout:
+    "Sandbox prepare timeout must be a duration longer than zero, such as 5m.",
+  sandboxTtl: "Sandbox lifetime must be a duration, such as 168h.",
 };
 
 export function describeMissing(missing: string[]): string {
-  const names = missing.map((key) => SETTING_LABELS[key] ?? key);
-  return `Unikraft Cloud needs ${names.join(", ")} in its plugin settings.`;
+  const names = missing
+    .filter((key) => !(key in INVALID_SETTINGS))
+    .map((key) => SETTING_LABELS[key] ?? key);
+  const invalid = missing.flatMap((key) => INVALID_SETTINGS[key] ?? []);
+  return [
+    ...(names.length === 0
+      ? []
+      : [`Unikraft Cloud needs ${names.join(", ")} in its plugin settings.`]),
+    ...(invalid.length === 0
+      ? []
+      : ["Correct the Unikraft Cloud plugin settings.", ...invalid]),
+  ].join(" ");
 }
 
 function trimmed(value: string | undefined): string {
@@ -280,6 +323,14 @@ export function resolve(
   const extraEnv = parseExtraEnv(values.sandboxExtraEnv);
   if (extraEnv === null) missing.push("sandboxExtraEnv");
 
+  const { sandboxImage, sandboxPrepareTimeout, sandboxTtl } =
+    SETTING_DESCRIPTORS;
+  const prepareTimeout =
+    trimmed(values.sandboxPrepareTimeout) || sandboxPrepareTimeout.default;
+  if (!isPositiveDuration(prepareTimeout)) missing.push("sandboxPrepareTimeout");
+  const ttl = trimmed(values.sandboxTtl) || sandboxTtl.default;
+  if (!isDuration(ttl)) missing.push("sandboxTtl");
+
   if (missing.length > 0) return { missing };
 
   return {
@@ -293,15 +344,15 @@ export function resolve(
     bastionVcpus: values.bastionVcpus,
     bastionMemoryMb: values.bastionMemoryMb,
     sandbox: {
-      image: values.sandboxImage,
+      image: trimmed(values.sandboxImage) || sandboxImage.default,
       rom: resolvedRom,
       vcpus: values.sandboxVcpus,
       memoryMb: values.sandboxMemoryMb,
       extraEnv: extraEnv ?? {},
       prepare: parsePrepare(values.sandboxPrepare),
-      prepareTimeout: values.sandboxPrepareTimeout,
-      cooldownMs: values.sandboxCooldownMs,
-      ttl: values.sandboxTtl,
+      prepareTimeout,
+      cooldownMs: Math.max(1, values.sandboxCooldownMs),
+      ttl,
     },
     templateEnabled: values.templateEnabled,
     listenPort: values.listenPort,
