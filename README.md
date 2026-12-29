@@ -29,76 +29,95 @@ npm install
 bb plugin install .
 ```
 
+The plugin needs bb 0.51 or later.
+
+## Set up
+
+Open **Settings → Plugins → Unikraft Cloud Sandbox**, then:
+
+1. Make a token in the [Unikraft Cloud console](https://console.unikraft.cloud),
+   under **Settings → API keys** of your organization.
+2. Paste it into **Unikraft Cloud token**.
+3. Select a **Metro**, the place where your sandboxes run.
+
+The plugin then starts the bastion. The page shows **Ready** when you can start a
+thread. The same on the command line:
+
+```sh
+bb plugin config unikraft-cloud set ukcToken <token>
+bb plugin config unikraft-cloud set ukcMetro fra
+bb unikraft-cloud status
+```
+
+`status` must show the bastion `ready` and the tunnel `connected`.
+
 ## Settings
 
-Settings → Plugins → Unikraft Cloud Sandbox, or
-`bb plugin config unikraft-cloud`.
+Each other setting has a default. Change it on the same page, or with
+`bb unikraft-cloud settings set <key> <value>`. The command
+`bb unikraft-cloud settings show` prints the keys and the values.
 
-| Setting | Default | Notes |
-| --- | --- | --- |
-| Mode | `managed` | `managed` creates the bastion; `external` uses yours. |
-| Unikraft Cloud token | — | Required in managed mode. Stored as a secret. |
-| Metro | — | The metro the bastion and its sandboxes run in, e.g. `fra`. |
-| Organisation | from the token | The organisation console links point at. Managed mode reads it from the Unikraft Cloud token; set it by hand in external mode, or when the token names another organisation. |
-| Bastion URL | — | Filled in by managed mode; required in external mode. |
-| Bastion token | generated | Bearer token for the bastion's control API. Secret. |
-| Bastion image | `index.unikraft.io/plugins/bb-bastion:latest` | Applies after you stop and start the bastion. |
-| Bastion vCPUs / memory | 1 / 1024 MiB | Applies after you stop and start the bastion. |
-| Sandbox base image | `debian:latest` | Any image with a glibc dynamic loader and `/bin/sh`; `git`, `curl`, TLS roots and the Claude Code CLI come from the plugin ROM when the image lacks them, and the image's own copies win when present. |
-| Sandbox ROM | derived | Empty selects the ROM published for this bb version. The bastion [changes to a new ROM](#updates-of-the-bastion) by itself. |
-| Sandbox vCPUs / memory | 1 / 4096 MiB | Overridable per thread. |
-| Sandbox environment | `{}` | A JSON object added to every sandbox. |
-| Sandbox prepare commands | empty | Shell commands, one per line, run once in every new sandbox before its first turn. The base image already ships the Claude Code CLI. |
-| Sandbox prepare timeout | `5m` | A Go duration bounding those commands. |
-| Scale-to-zero cooldown | 5000 ms | How long a sandbox idles before freezing. |
-| Sandbox lifetime | `168h` | A stopped sandbox is deleted after this. |
-| Warm a sandbox template | on | Builds a template so the first thread starts fast. |
-| Sandbox listen port | 7443 | The loopback port a sandbox's daemon dials. |
+| Setting | Key | Default | Notes |
+| --- | --- | --- | --- |
+| Sizes | `sizes`, `defaultSize` | Small (1 vCPU, 2 GiB), Standard (2 vCPU, 4 GiB), Large (4 vCPU, 8 GiB) | The sizes that a new thread can use. The default is Standard. |
+| Images | `images`, `defaultImage` | `debian:latest` | An image needs a glibc dynamic loader and `/bin/sh`. If the image has no `git`, `curl`, TLS roots or Claude Code CLI, the sandbox uses those of the sandbox ROM. |
 
-bb shows these settings as a form on the plugin page. Secret fields are
-write-only. In managed mode, if the bastion token is empty, the plugin makes a
-new one. A change to a sandbox setting [restarts the
-bastion](#updates-of-the-bastion).
+These are under **Advanced**:
+
+| Setting | Key | Default | Notes |
+| --- | --- | --- | --- |
+| Environment variables | `env` | none | Each sandbox gets them. The command line takes a JSON object. |
+| Prepare commands | `prepare` | none | Shell commands, one on each line. They run one time in each new sandbox, before its first turn. |
+| Sleep after | `cooldownMs` | 5 seconds | How long a sandbox waits after the last activity. The command line takes milliseconds. |
+| Delete a stopped sandbox after | `ttl` | `168h` | A duration in hours or minutes. |
+| Another metro | `otherMetro` | none | For a metro that is not in the list. It replaces the one that you selected. |
+| Sandbox ROM | `sandboxRom` | the ROM for this bb version | The bastion [changes to a new ROM](#updates-of-the-bastion) by itself. |
+| Bastion image | `bastionImage` | `index.unikraft.io/plugins/bb-bastion:latest` | A new image applies after you stop the bastion and start it again. |
+| Your own bastion | `mode`, `bastionUrl`, `bastionToken` | the plugin makes one | See [Your own bastion](#your-own-bastion). |
+
+A change to a sandbox setting [restarts the bastion](#updates-of-the-bastion).
+
+### Settings of an earlier version
+
+Earlier versions had all settings in one form. The first start of this version
+moves them, and then the form shows only the token and the metro. The size that
+you had stays the default size. If you change settings in a script, use
+`bb unikraft-cloud settings set` in place of `bb plugin config`.
+
+These settings do not exist now: the size of the bastion, the timeout of the
+prepare commands, the template switch, and the listen port of a sandbox.
+
+### Your own bastion
+
+To use a bastion that you deployed, select **Advanced → Your own bastion → Use
+your own**, then enter its URL and its token. The plugin then needs no Unikraft
+Cloud token. Your bastion sets the image, the environment variables and the
+prepare commands, so the page hides those settings.
+
+One bastion serves one bb server. Give each bb server its own bastion.
 
 ## Server routes
 
 A sandbox reaches this server through the bastion and the plugin's tunnel, at
-`http://127.0.0.1:<listen port>`. That address answers only inside a sandbox, so
-the plugin does not give it to other machines.
+`http://127.0.0.1:7443`. That address answers only inside a sandbox, so the
+plugin does not give it to other machines.
 
 The order of the routes under **Settings → Machines** does not matter to a
-sandbox, but bb needs one working route to enroll it. bb 0.50 and earlier try
-only the default machine access. If a sandbox cannot enroll there, choose
-**Unikraft Cloud** in **Settings → Machines**.
+sandbox, and bb connect is not necessary for it.
 
 The bastion hides the other routes from a sandbox, because a sandbox that uses
 one does not go through the bastion and cannot sleep between turns. This needs
 bastion 0.1.3 or later. A sandbox from before that version can keep a route that
 it already knows, so delete it and start a new one.
 
-`bb connect expose` does not work for a port in a sandbox. Add the port under
-**Exposed ports** when you start the thread instead.
-
-## Start the bastion
-
-From the settings section press **Start bastion**, or:
-
-```sh
-bb unikraft-cloud bastion start
-bb unikraft-cloud status
-```
-
-`status` must show the bastion `ready` and the tunnel `connected`. The same
-information is on the settings section, with the list of sandboxes.
-
-One bastion serves one bb server. In external mode, give each bb server its
-own bastion URL and token.
+`bb connect expose` does not work for a port in a sandbox. Add a public port when
+you start the thread instead.
 
 ## Updates of the bastion
 
-In managed mode, the plugin restarts the bastion when its settings or its
-sandbox ROM are old. It does this only when no sandbox starts or runs. Until
-then, `bb unikraft-cloud status` and the settings section show that an update
+The plugin restarts the bastion that it made when its settings or its sandbox
+ROM are old. It does this only when no sandbox starts or runs. Until
+then, `bb unikraft-cloud status` and the settings page show that an update
 waits. The restart takes a few seconds. The bastion keeps its URL, and sandboxes
 in standby wake as before.
 
@@ -106,10 +125,13 @@ A sandbox keeps the settings and the ROM that it started with, so only new
 sandboxes get the new ones.
 
 **Settings.** A change applies within a minute when no sandbox runs. This is
-true for each sandbox setting, for the template and the listen port, and for a
-new Unikraft Cloud token of the same organisation. A new bastion image, bastion
-size or bastion token applies only after you run
+true for each sandbox setting, and for a new Unikraft Cloud token of the same
+organization. A new bastion image applies only after you run
 `bb unikraft-cloud bastion stop`, then `bb unikraft-cloud bastion start`.
+
+**Metro or organization.** If you select another metro, or enter a token of
+another organization, the plugin starts a bastion there. It deletes the old
+bastion only if that bastion has no sandboxes.
 
 **Sandbox ROM.** The sandbox ROM holds bb and the agent tools that a sandbox
 starts with. The plugin looks for a new ROM every five minutes. It finds one
@@ -122,19 +144,19 @@ under the same tag in another registry, stop and start the bastion.
 
 ## First thread
 
-Start a new thread and pick **Unikraft Cloud Sandbox** in the environment
-picker. The cog next to the row opens the sandbox options, which apply to that
-thread only; every field left empty keeps the configured default.
+Start a new thread and select **Unikraft Cloud Sandbox** in the environment
+picker. The menu next to it shows the size and the image of the sandbox, such as
+`Standard · Default`. A change in this menu applies to that thread only.
 
 | Option | Effect |
 | --- | --- |
-| Image | The image the sandbox boots from. Another image cannot be cloned from the warm template, so the thread starts slower. |
-| vCPU, Memory | The size of the sandbox. |
-| Exposed ports | Each port added with **+** is published to the Internet on the public port of the same number. |
+| Size | One of the sizes in the settings. |
+| Image | The image that the sandbox starts from. Only the default image has a warm template, so a thread on another image starts more slowly. |
+| Public ports | Anyone on the internet can open a public port. |
 
-An exposed port gives the sandbox a Unikraft Cloud service group and, with it,
-a public hostname. Unikraft Cloud generates that hostname and it does not
-follow from the sandbox's name, so read it from the settings section or from
+A public port gives the sandbox a Unikraft Cloud service group and, with it, a
+public hostname. Unikraft Cloud generates that hostname and it does not
+follow from the sandbox's name, so read it from the settings page or from
 `bb unikraft-cloud sandbox show <thread-id>`, which print one URL per port once
 the sandbox exists. Port 80 is served over HTTP and every other port over HTTPS,
 as the platform requires, on the public port of the same number:
@@ -147,7 +169,7 @@ context row above the composer. The menu lists every published port as
 bb shows a short form of the instance name as the name of the machine. For the
 instance `bbx-thr-btngfu6amd`, the machine line under the input reads
 `Unikraft Cloud (btngfu6amd)`. The short name links to the instance in the
-Unikraft Cloud console once the organisation is known. The context row above the
+Unikraft Cloud console once the organization is known. The context row above the
 composer carries a pill with the sandbox's state.
 
 A sandbox that you create without a thread, such as with `bb environment create`,
@@ -169,10 +191,12 @@ sandboxes** removes them and their filesystems.
 | The picker row says setup is required | A setting is missing; the message names it. |
 | The row says the bastion is not ready | The bastion is not started, or its health check fails. Run `bb unikraft-cloud status`. |
 | The row says there is no tunnel | The plugin cannot reach the bastion's `/v1/tunnel`. Check the bastion URL and token. |
+| The page says that another bb started the bastion | The bastion in this metro has the token of another bb server, or of an earlier install of this plugin. To use it here, stop it and start it again. To leave it alone, select another metro. |
+| The page says that Unikraft Cloud refused the token | The token expired, or somebody deleted it. Make a new one in the console and paste it. |
 | The row says another bb server took the bastion's tunnel | Two bb servers use the same bastion URL and token, and a bastion serves one bb server. The server that lost the tunnel stops using it. Give each bb server its own bastion, or press **Start bastion** on the server that should keep this one. |
 | A thread fails with a git error | The sandbox base image has no `git`. |
 | A thread has no agent CLI | The ROM's fallback CLI should cover it; check `bb plugin logs unikraft-cloud` and the sandbox ROM setting. |
-| `status` reports a ROM is missing | No ROM is published for this bb version. Set the Sandbox ROM setting to one that exists. |
+| `status` reports a ROM is missing | No ROM is published for this bb version. Set **Advanced → Sandbox ROM** to one that exists. |
 
 Plugin logs: `bb plugin logs unikraft-cloud`.
 

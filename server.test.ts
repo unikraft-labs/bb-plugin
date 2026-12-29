@@ -7,11 +7,13 @@ import {
 } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
+import { BASTION_INSTANCE_NAME } from "./bastion/lifecycle";
 import { TUNNEL_SUBPROTOCOL } from "./tunnel/mux";
 import plugin, {
   DISPLACED_MESSAGE,
   type BastionStatus,
   type SandboxView,
+  type SettingsView,
 } from "./server";
 
 const TOKEN = "bastion-token";
@@ -63,7 +65,12 @@ async function startBastion(): Promise<Bastion> {
       return;
     }
     if (path === "/v1/sandboxes" && request.method === "GET") {
-      response.end(envelope({ sandboxes: [SANDBOX] }));
+      const sandboxes = [
+        SANDBOX,
+        { ...SANDBOX, id: "thr-2", name: "bbx-thr-2" },
+        { ...SANDBOX, id: "tpl-key-1", name: "bbx-tpl-key-1" },
+      ];
+      response.end(envelope({ sandboxes }));
       return;
     }
     if (path === "/v1/sandboxes" && request.method === "POST") {
@@ -136,6 +143,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await host?.harness.lifecycle.dispose();
   host = null;
+  vi.unstubAllGlobals();
   await bastion.stop();
 });
 
@@ -149,8 +157,8 @@ async function load(
     ...extra,
   });
   await plugin(created.bb);
-  host = created;
-  return created;
+  host = await created.harness.lifecycle.reload(plugin);
+  return host;
 }
 
 async function connectTunnel(harness: FakePluginHost["harness"]) {
@@ -193,6 +201,7 @@ describe("plugin registration", () => {
       "sandboxes.get",
       "sandboxes.list",
       "settings.read",
+      "settings.update",
       "template.warm",
     ]);
     expect(registrations.cli?.name).toBe("unikraft-cloud");
@@ -202,13 +211,12 @@ describe("plugin registration", () => {
     expect(registrations.services.map((entry) => entry.name)).toContain("tunnel");
   });
 
-  it("generates a bastion token in managed mode", async () => {
-    const { harness } = await load({ mode: "managed" });
+  it("reports what a new install needs", async () => {
+    const { harness } = await load({});
     const status = (await harness.behavior.callRpc(
       "bastion.status",
       null,
     )) as BastionStatus;
-    expect(status.missing).not.toContain("bastionToken");
     expect(status.missing).toEqual(["ukcToken", "ukcMetro", "sandboxRom"]);
   });
 });
@@ -235,7 +243,7 @@ describe("bastion.status", () => {
     )) as BastionStatus;
     expect(status.configured).toBe(false);
     expect(status.missing).toContain("bastionUrl");
-    expect(status.message).toContain("Bastion URL");
+    expect(status.message).toContain("the URL of your bastion");
   });
 
   it("leaves the machine provider setup-required until it is configured", async () => {
@@ -245,7 +253,7 @@ describe("bastion.status", () => {
     );
     expect(await provider?.availability?.()).toEqual({
       status: "setup-required",
-      message: expect.stringContaining("Bastion URL"),
+      message: expect.stringContaining("the URL of your bastion"),
     });
   });
 });
@@ -272,6 +280,7 @@ describe("sandbox rpc", () => {
         lastActivityAt: null,
         createdAt: "2026-01-01T00:00:00Z",
       },
+      expect.objectContaining({ id: "thr_2", name: "bbx-thr-2" }),
     ]);
   });
 
@@ -287,7 +296,7 @@ describe("sandbox rpc", () => {
     expect(result.consoleUrl).toBeNull();
   });
 
-  it("links the sandbox to the console once the organisation is known", async () => {
+  it("links the sandbox to the console once the organization is known", async () => {
     const { harness } = await load({
       ...externalSettings(bastion.url),
       ukcOrg: "acme",
@@ -300,7 +309,7 @@ describe("sandbox rpc", () => {
     );
   });
 
-  it("reads the organisation out of the cloud token", async () => {
+  it("reads the organization out of the cloud token", async () => {
     const { harness } = await load({
       ...externalSettings(bastion.url),
       ukcToken: Buffer.from("robot$acme.users.kraftcloud:secret").toString(
@@ -339,7 +348,7 @@ describe("sandbox rpc", () => {
     const { harness } = await load({ mode: "external" });
     await expect(
       harness.behavior.callRpc("sandboxes.list", null),
-    ).rejects.toThrow(/Bastion URL/u);
+    ).rejects.toThrow(/the URL of your bastion/u);
   });
 });
 
@@ -422,7 +431,7 @@ describe("cli", () => {
     const { harness } = await load({ mode: "external" });
     const result = await harness.behavior.runCli(["sandbox", "list"]);
     expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain("Bastion URL");
+    expect(result.stderr).toContain("the URL of your bastion");
   });
 });
 
@@ -555,9 +564,7 @@ describe("server access provider", () => {
         signal: new AbortController().signal,
       });
 
-    expect((await provider?.availability())?.serverUrl).toBe(
-      "http://127.0.0.1:7443",
-    );
+    expect(await provider?.availability()).toEqual({ status: "available" });
     expect(await acquire("sandbox")).toEqual({
       id: "sandbox",
       serverUrl: "http://127.0.0.1:7443",
@@ -594,7 +601,7 @@ describe("bastion update", () => {
     await harness.behavior.runSchedule("update-sandbox-rom");
     expect(lookups()).toBe(2);
 
-    await harness.behavior.setSettings({ sandboxMemoryMb: 2048 });
+    await harness.behavior.callRpc("settings.update", { ttl: "24h" });
     await vi.waitFor(() => expect(lookups()).toBe(3));
     expect(bastion.tunnels).toHaveLength(1);
 
@@ -603,49 +610,152 @@ describe("bastion update", () => {
   });
 });
 
-describe("settings rpc", () => {
-  it("reads values and hides the secrets themselves", async () => {
-    const { harness } = await load();
-    const view = (await harness.behavior.callRpc(
-      "settings.read",
-      null,
-    )) as Record<string, unknown>;
-    expect(view).toMatchObject({
+describe("settings", () => {
+  const lookups = () =>
+    bastion.requests.filter((request) => request.includes("/v1/instances")).length;
+
+  async function read(harness: FakePluginHost["harness"]) {
+    return (await harness.behavior.callRpc("settings.read", null)) as SettingsView;
+  }
+
+  it("moves the old settings and asks bb one time to load the short form", async () => {
+    const reload = vi.fn(async () => {});
+    const created = createFakePluginHost({
+      pluginId: "unikraft-cloud",
+      settings: { ...externalSettings(bastion.url), sandboxVcpus: 8 },
+      sdk: { plugins: { reload } },
+    });
+    await plugin(created.bb);
+    await created.harness.behavior.runService("reload-settings-form").done;
+    expect(reload).toHaveBeenCalledWith({ pluginId: "unikraft-cloud" });
+
+    host = await created.harness.lifecycle.reload(plugin);
+    const { registrations } = host.harness.inspection;
+    expect(Object.keys(registrations.settingsDescriptors)).toEqual([
+      "ukcToken",
+      "ukcMetro",
+    ]);
+    expect(registrations.services.map(({ name }) => name)).toEqual(["tunnel"]);
+    expect(await read(host.harness)).toMatchObject({
       mode: "external",
       bastionUrl: bastion.url,
-      hasBastionToken: true,
-      hasUkcToken: false,
-      sandboxVcpus: 1,
-      sandboxMemoryMb: 4096,
-      listenPort: 7443,
+      defaultSize: "8 vCPU · 4 GiB",
     });
-    expect(Object.keys(view)).not.toContain("bastionToken");
+    expect(JSON.stringify(await read(host.harness))).not.toContain(TOKEN);
+    const status = await host.harness.behavior.callRpc("bastion.status", null);
+    expect(status).toMatchObject({ ready: true });
   });
 
-  it("makes a bastion token when a host form save switches to managed mode", async () => {
+  it("saves a change, and keeps the old value when it refuses one", async () => {
     const { harness } = await load();
-    const signals = harness.inspection.realtimeSignals.length;
-    await harness.behavior.setSettings({
-      mode: "managed",
-      bastionToken: null,
-      ukcToken: "ukc-token",
-      ukcMetro: "fra",
-    });
-    await expect
-      .poll(() => harness.inspection.realtimeSignals.length)
-      .toBeGreaterThan(signals);
-    const view = (await harness.behavior.callRpc(
-      "settings.read",
-      null,
-    )) as Record<string, unknown>;
-    expect(view.hasBastionToken).toBe(true);
-  });
-
-  it("refuses a value the descriptor does not allow", async () => {
-    const { harness } = await load();
+    await harness.behavior.callRpc("settings.update", { defaultSize: "Small" });
     await expect(
-      harness.behavior.setSettings({ listenPort: 0 }),
-    ).rejects.toThrow();
+      harness.behavior.callRpc("settings.update", { ttl: "7d" }),
+    ).rejects.toThrow("Enter a duration");
+    host = await harness.lifecycle.reload(plugin);
+    expect(await read(host.harness)).toMatchObject({
+      defaultSize: "Small",
+      ttl: "168h",
+    });
+  });
+
+  it("starts the bastion when the person saves a token, and shows a failure", async () => {
+    const { harness } = await load({
+      ukcMetro: bastion.url,
+      sandboxRom: "example/rom:1",
+    });
+    await harness.behavior.callRpc("settings.update", { defaultSize: "Small" });
+    expect(lookups()).toBe(0);
+
+    await harness.behavior.setSettings({ ukcToken: TOKEN });
+    await vi.waitFor(async () => {
+      const status = await harness.behavior.callRpc("bastion.status", null);
+      expect(status).toMatchObject({ starting: false, error: "not found" });
+    });
+    expect(lookups()).toBe(1);
+
+    await harness.behavior.callRpc("settings.update", { defaultSize: "Large" });
+    expect(lookups()).toBe(1);
+  });
+
+  it("deletes the bastion of a metro that the person leaves while it starts", async () => {
+    const running = new Set<string>();
+    let finishDallas = () => {};
+    const dallasIsUp = new Promise<void>((resolve) => {
+      finishDallas = resolve;
+    });
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const { hostname, pathname } = new URL(request.url);
+      const metro = hostname.includes("dal") ? "dal" : "fra";
+      if (pathname === "/v1/instances") {
+        if (request.method === "POST") running.add(metro);
+        if (request.method === "DELETE") running.delete(metro);
+        const instance = {
+          uuid: metro,
+          name: BASTION_INSTANCE_NAME,
+          state: "running",
+          service_group: { domains: [{ fqdn: `${metro}.example.com` }] },
+        };
+        const instances = running.has(metro) ? [instance] : [];
+        return new Response(envelope({ instances }));
+      }
+      if (pathname === "/v1/health" && metro === "dal") await dallasIsUp;
+      return new Response(envelope({ ready: true, sandboxes: [] }), {
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const { harness } = await load({
+      ukcToken: TOKEN,
+      ukcMetro: "fra",
+      sandboxRom: `index.unikraft.io/plugins/bb-sandbox@sha256:${"a".repeat(64)}`,
+    });
+
+    await harness.behavior.setSettings({ ukcMetro: "dal" });
+    await vi.waitFor(() => expect([...running]).toEqual(["dal"]));
+    await harness.behavior.setSettings({ ukcMetro: "fra" });
+    finishDallas();
+
+    await vi.waitFor(() => expect([...running]).toEqual(["fra"]));
+  });
+
+  it("forgets an external bastion and its token in managed mode", async () => {
+    const { harness } = await load();
+    const view = await harness.behavior.callRpc("settings.update", {
+      mode: "managed",
+    });
+    expect(view).toMatchObject({ mode: "managed", bastionUrl: "" });
+    await harness.behavior.callRpc("settings.update", {
+      mode: "external",
+      bastionUrl: bastion.url,
+    });
+    const status = await harness.behavior.callRpc("bastion.status", null);
+    expect(status).toMatchObject({
+      ready: false,
+      error: expect.stringContaining("Your bastion refused the token."),
+    });
+  });
+
+  it.each([
+    ["defaultSize", "Small", { defaultSize: "Small" }],
+    ["cooldownMs", "9000", { cooldownMs: 9000 }],
+    ["env", '{"A":"1"}', { env: { A: "1" } }],
+  ])("changes %s from the command line", async (key, value, expected) => {
+    const { harness } = await load();
+    const result = await harness.behavior.runCli(["settings", "set", key, value]);
+    expect(result.exitCode).toBe(0);
+    expect(await read(harness)).toMatchObject(expected);
+  });
+
+  it.each([
+    ["nope", "1", "There is no setting with the name nope."],
+    ["env", "A=1", "The value of env must be JSON."],
+    ["ttl", "7d", "Enter a duration"],
+  ])("explains why it refuses %s %s", async (key, value, message) => {
+    const { harness } = await load();
+    const result = await harness.behavior.runCli(["settings", "set", key, value]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain(message);
   });
 });
 

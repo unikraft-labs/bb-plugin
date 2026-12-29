@@ -30,8 +30,6 @@ function settings(overrides: Partial<ResolvedSettings> = {}): ResolvedSettings {
     bastionUrl: "",
     bastionToken: "bastion-token",
     bastionImage: "index.unikraft.io/plugins/bb-bastion:latest",
-    bastionVcpus: 1,
-    bastionMemoryMb: 1024,
     sandbox: {
       image: "debian:latest",
       rom: ROM,
@@ -39,12 +37,9 @@ function settings(overrides: Partial<ResolvedSettings> = {}): ResolvedSettings {
       memoryMb: 4096,
       extraEnv: {},
       prepare: [],
-      prepareTimeout: "5m",
       cooldownMs: 5000,
       ttl: "168h",
     },
-    templateEnabled: true,
-    listenPort: 7443,
     ...overrides,
   };
 }
@@ -339,6 +334,29 @@ describe("startBastion", () => {
     expect(attempts).toBe(3);
   });
 
+  it("does not wait for a bastion that refuses the token", async () => {
+    let attempts = 0;
+    const fetch = router((call) => {
+      if (call.url.endsWith("/v1/health")) {
+        attempts += 1;
+        return new Response("unauthorized", { status: 401 });
+      }
+      return json({ status: "success", op_time_us: 1, data: { instances: [INSTANCE] } });
+    });
+    await expect(
+      startBastion({ settings: settings(), fetch, sleep: async () => {} }),
+    ).rejects.toThrow("HTTP 401");
+    expect(attempts).toBe(1);
+  });
+
+  it("says what to do when Unikraft Cloud refuses the token", async () => {
+    const fetch = async () =>
+      json({ status: "error", errors: [{ status: 401 }] }, 401);
+    await expect(startBastion({ settings: settings(), fetch })).rejects.toThrow(
+      "Unikraft Cloud refused the token. Make a new one",
+    );
+  });
+
   it("creates nothing in external mode", async () => {
     const calls: Call[] = [];
     const fetchImpl = router(
@@ -372,6 +390,10 @@ describe("syncBastion", () => {
 
   function withRom(rom: string): ResolvedSettings {
     return settings({ sandbox: { ...settings().sandbox, rom } });
+  }
+
+  function withTtl(rom: string): ResolvedSettings {
+    return settings({ sandbox: { ...settings().sandbox, rom, ttl: "24h" } });
   }
 
   function envOf(current: ResolvedSettings): Record<string, string> {
@@ -433,18 +455,18 @@ describe("syncBastion", () => {
     [
       "old settings and sandboxes that do not run",
       {
-        settings: { listenPort: 7444 },
+        settings: withTtl(ROM),
         sandboxes: [sandbox("standby"), sandbox("stopped")],
       },
-      { ...withRom(PINNED_ROM), listenPort: 7444 },
+      withTtl(PINNED_ROM),
     ],
     [
       "old settings and a template build that runs",
       {
-        settings: { listenPort: 7444 },
+        settings: withTtl(ROM),
         sandboxes: [{ name: "bbx-tpl-717cea0726ab", state: "running" }],
       },
-      { ...withRom(PINNED_ROM), listenPort: 7444 },
+      withTtl(PINNED_ROM),
     ],
     [
       "an old Unikraft Cloud token",
@@ -455,10 +477,10 @@ describe("syncBastion", () => {
       "old settings when the ROM is not published",
       {
         env: envOf(withRom(OLD_ROM)),
-        settings: { listenPort: 7444 },
+        settings: withTtl(ROM),
         published: false,
       },
-      { ...withRom(OLD_ROM), listenPort: 7444 },
+      withTtl(OLD_ROM),
     ],
     [
       "another ROM than the one from another registry",
@@ -495,12 +517,12 @@ describe("syncBastion", () => {
     [
       "a sandbox runs",
       "waiting",
-      { settings: { listenPort: 7444 }, sandboxes: [sandbox("standby"), sandbox("running")] },
+      { settings: withTtl(ROM), sandboxes: [sandbox("standby"), sandbox("running")] },
     ],
     [
       "a sandbox starts",
       "waiting",
-      { settings: { listenPort: 7444 }, sandboxes: [sandbox("creating")] },
+      { settings: withTtl(ROM), sandboxes: [sandbox("creating")] },
     ],
     [
       "only the ROM changed and it is not published",
@@ -585,17 +607,12 @@ describe("consoleInstanceUrl", () => {
 });
 
 describe("ukcOrgFromToken", () => {
-  it("reads the organisation out of a robot token", () => {
-    const token = Buffer.from(
-      "robot$acme.users.kraftcloud:secret",
-      "utf8",
-    ).toString("base64");
-    expect(ukcOrgFromToken(token)).toBe("acme");
-  });
-
-  it("accepts a token whose user is the organisation", () => {
-    const token = Buffer.from("acme:secret", "utf8").toString("base64");
-    expect(ukcOrgFromToken(token)).toBe("acme");
+  it.each([
+    ["robot$acme.users.kraftcloud:secret", "acme"],
+    ["robot$acme_labs.users.kraftcloud:secret", "acme_labs"],
+    ["acme:secret", "acme"],
+  ])("reads the organization out of %s", (token, org) => {
+    expect(ukcOrgFromToken(Buffer.from(token).toString("base64"))).toBe(org);
   });
 
   it("gives up on a token it cannot read", () => {

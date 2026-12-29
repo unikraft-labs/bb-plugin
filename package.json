@@ -5,8 +5,8 @@
   "license": "BSD-3-Clause",
   "description": "Run bb threads in Unikraft Cloud sandboxes that scale to zero",
   "engines": {
-    "bb": ">=0.43",
-    "bbPluginSdk": ">=0.4.87"
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.178"
   },
   "bb": {
     "name": "Unikraft Cloud Sandbox",

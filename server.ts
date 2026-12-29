@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import {
   cliCommand,
   defineCli,
@@ -12,23 +11,27 @@ import type { models } from "./bastion/api/api/index.gen";
 import { createBastionClient, unwrap } from "./bastion/client";
 import {
   consoleInstanceUrl,
+  consoleOrgUrl,
+  isTemplateSeed,
   startBastion,
   stopBastion,
   syncBastion,
   ukcOrgFromToken,
 } from "./bastion/lifecycle";
+import { isUnauthorized } from "./bastion/transport";
 import {
+  DEFAULT_IMAGE,
   describeMissing,
   isResolved,
   resolve,
-  SETTING_DESCRIPTORS,
+  SETTING_KEYS,
   type ResolvedSettings,
-  type SettingValues,
 } from "./configuration";
 import { registerEnvironment } from "./providers/environment";
 import { isNotFound, registerMachine } from "./providers/machine";
 import { registerServerAccess } from "./providers/server-access";
 import { describeError, type ProviderStatus } from "./providers/status";
+import { openSettings, type SettingsPatch } from "./settings-store";
 import { runTunnel } from "./tunnel/mux";
 
 export const BASTION_CHANGED = "bastion-changed";
@@ -40,6 +43,17 @@ export const DISPLACED_MESSAGE =
 
 const PENDING_UPDATE_MESSAGE =
   "The bastion restarts with the saved settings and sandbox ROM when no sandbox runs.";
+
+const OTHER_BASTION_MESSAGE =
+  "Another bb, or an earlier install of this plugin, started the bastion in this metro. " +
+  "To use it here, stop it and start it again. To leave it alone, select another metro.";
+
+const OWN_TOKEN_MESSAGE =
+  "Your bastion refused the token. Enter its URL and its token again under Advanced.";
+
+const TUNNEL_GRACE_MS = 15_000;
+
+const STARTING_MESSAGE = "The bastion starts. This can take up to a minute.";
 
 const sandboxSchema = z.object({
   id: z.string(),
@@ -62,12 +76,14 @@ const statusSchema = z.object({
   missing: z.array(z.string()),
   message: z.string().nullable(),
   bastionUrl: z.string(),
+  starting: z.boolean(),
   tunnelConnected: z.boolean(),
   pendingUpdate: z.string().nullable(),
   ready: z.boolean(),
   version: z.string().nullable(),
   metro: z.string().nullable(),
   org: z.string().nullable(),
+  consoleUrl: z.string().nullable(),
   template: z.object({ key: z.string(), state: z.string() }).nullable(),
   counts: z
     .object({
@@ -82,28 +98,31 @@ export type BastionStatus = z.infer<typeof statusSchema>;
 
 const templateSchema = z.object({ key: z.string(), state: z.string() });
 
-const settingsViewSchema = z.object({
-  mode: z.string(),
-  ukcMetro: z.string(),
-  ukcOrg: z.string(),
-  bastionUrl: z.string(),
-  bastionImage: z.string(),
-  bastionVcpus: z.number(),
-  bastionMemoryMb: z.number(),
-  sandboxImage: z.string(),
-  sandboxRom: z.string(),
-  sandboxVcpus: z.number(),
-  sandboxMemoryMb: z.number(),
-  sandboxExtraEnv: z.string(),
-  sandboxPrepare: z.string(),
-  sandboxPrepareTimeout: z.string(),
-  sandboxCooldownMs: z.number(),
-  sandboxTtl: z.string(),
-  templateEnabled: z.boolean(),
-  listenPort: z.number(),
-  hasUkcToken: z.boolean(),
-  hasBastionToken: z.boolean(),
+const sizeSchema = z.object({
+  name: z.string(),
+  vcpus: z.number(),
+  memoryMb: z.number(),
 });
+const imageSchema = z.object({ name: z.string(), reference: z.string() });
+
+const settingsShape = z.object({
+  sizes: z.array(sizeSchema),
+  defaultSize: z.string(),
+  images: z.array(imageSchema),
+  defaultImage: z.string(),
+  env: z.record(z.string(), z.string()),
+  prepare: z.string(),
+  cooldownMs: z.number(),
+  ttl: z.string(),
+  ukcOrg: z.string(),
+  otherMetro: z.string(),
+  sandboxRom: z.string(),
+  bastionImage: z.string(),
+  mode: z.enum(["managed", "external"]),
+  bastionUrl: z.string(),
+});
+
+const settingsViewSchema = settingsShape.extend({ builtInImage: imageSchema });
 export type SettingsView = z.infer<typeof settingsViewSchema>;
 
 export const rpcContract = defineRpcContract({
@@ -136,11 +155,17 @@ export const rpcContract = defineRpcContract({
     output: templateSchema,
   },
   "settings.read": { input: z.null(), output: settingsViewSchema },
+  "settings.update": {
+    input: settingsShape.extend({ bastionToken: z.string() }).partial(),
+    output: settingsViewSchema,
+  },
 });
 
 function toSandboxView(sandbox: models.SandboxResponseData): SandboxView {
   return {
-    id: sandbox.id,
+    // A restarted bastion reads the ID from the instance name, which cannot
+    // hold the underscore of a bb thread ID.
+    id: sandbox.id.replace(/^thr-/u, "thr_"),
     name: sandbox.name,
     instanceUuid: sandbox.instance_uuid,
     privateFqdn: sandbox.private_fqdn,
@@ -174,7 +199,7 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 export default async function plugin(bb: BbPluginApi) {
   bb.log.info("loaded");
 
-  const settings = bb.settings.define(SETTING_DESCRIPTORS);
+  const store = await openSettings(bb);
 
   let bbVersion = "";
   let resolved: ResolvedSettings | null = null;
@@ -187,7 +212,11 @@ export default async function plugin(bb: BbPluginApi) {
   // Wakes a displaced tunnel; only Start and settings changes call it.
   let resumeTunnel: (() => void) | null = null;
   let updateWaiting = false;
-  let lastSync = Promise.resolve();
+  let starting = false;
+  let startError: string | null = null;
+  let tunnelDueAt = 0;
+  let launched: ResolvedSettings | null = null;
+  let lastTask: Promise<unknown> = Promise.resolve();
 
   async function readBbVersion(): Promise<string> {
     if (bbVersion !== "") return bbVersion;
@@ -199,21 +228,12 @@ export default async function plugin(bb: BbPluginApi) {
     return bbVersion;
   }
 
-  function lacksBastionToken(
-    values: Pick<SettingValues, "mode" | "bastionToken">,
-  ): boolean {
-    return values.mode !== "external" && (values.bastionToken ?? "").trim() === "";
-  }
-
-  async function createBastionToken(): Promise<void> {
-    await settings.experimental_set({
-      bastionToken: randomBytes(32).toString("base64url"),
-    });
-  }
-
   async function reload(): Promise<void> {
-    const values = await settings.get();
-    const result = resolve(values, await readBbVersion());
+    const result = resolve(
+      store.settings(),
+      await store.connection(),
+      await readBbVersion(),
+    );
     if (isResolved(result)) {
       resolved = result;
       missing = [];
@@ -231,10 +251,15 @@ export default async function plugin(bb: BbPluginApi) {
     return createBastionClient(resolved);
   }
 
+  function isStarting(): boolean {
+    return starting || (!tunnelConnected && Date.now() < tunnelDueAt);
+  }
+
   function status(): ProviderStatus {
     if (resolved === null) {
       return { kind: "setup-required", message: describeMissing(missing) };
     }
+    if (isStarting()) return { kind: "unavailable", message: STARTING_MESSAGE };
     if (resolved.bastionUrl === "") {
       return {
         kind: "setup-required",
@@ -261,10 +286,18 @@ export default async function plugin(bb: BbPluginApi) {
 
   function publish(): void {
     try {
+      bb.experimental_serverAccess.recheck();
       bb.realtime.publish(BASTION_CHANGED, { ready: health?.ready ?? false });
     } catch (error) {
       bb.log.warn(`could not publish a signal: ${describeError(error)}`);
     }
+  }
+
+  function explain(error: unknown): string {
+    if (!isUnauthorized(error)) return describeError(error);
+    return resolved?.mode === "external"
+      ? OWN_TOKEN_MESSAGE
+      : OTHER_BASTION_MESSAGE;
   }
 
   async function refreshHealth(): Promise<void> {
@@ -278,13 +311,13 @@ export default async function plugin(bb: BbPluginApi) {
       healthError = null;
     } catch (error) {
       health = null;
-      healthError = describeError(error);
+      healthError = explain(error);
     }
   }
 
   async function rememberBastionUrl(url: string): Promise<void> {
     if (resolved !== null && resolved.bastionUrl === url) return;
-    await settings.experimental_set({ bastionUrl: url });
+    await store.update({ bastionUrl: url });
     await reload();
   }
 
@@ -303,75 +336,135 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   function consoleUrl(name: string): string | null {
-    const organisation = org();
+    const organization = org();
     const location = metro();
-    if (organisation === null || location === null || name === "") return null;
-    return consoleInstanceUrl(organisation, location, name);
+    if (organization === null || location === null || name === "") return null;
+    return consoleInstanceUrl(organization, location, name);
+  }
+
+  async function readStatus(): Promise<BastionStatus> {
+    // Unikraft Cloud holds a request to an instance that starts until the
+    // instance is up, and the page would wait with it.
+    if (!isStarting()) await refreshHealth();
+    return currentStatus();
   }
 
   function currentStatus(): BastionStatus {
     const state = status();
+    const organization = org();
     return {
       mode: resolved?.mode ?? "managed",
       configured: resolved !== null,
       missing,
       message: state.kind === "ready" ? null : state.message,
       bastionUrl: resolved?.bastionUrl ?? "",
+      starting: isStarting(),
       tunnelConnected,
       pendingUpdate: updateWaiting ? PENDING_UPDATE_MESSAGE : null,
       ready: health?.ready ?? false,
       version: health?.version ?? null,
       metro: health?.metro ?? null,
-      org: org(),
+      org: organization,
+      consoleUrl: organization === null ? null : consoleOrgUrl(organization),
       template: health === null ? null : health.template,
       counts: health === null ? null : health.sandboxes,
-      error: healthError,
+      error: startError ?? healthError,
     };
   }
 
-  if (lacksBastionToken(await settings.get())) await createBastionToken();
   await reload();
+  if (resolved !== null) launched = managedBastion(resolved);
 
   registerEnvironment(bb);
   registerMachine(bb, {
     status,
     client,
     defaults: () => ({
-      vcpus: resolved?.sandbox.vcpus ?? 1,
+      vcpus: resolved?.sandbox.vcpus ?? 2,
       memoryMb: resolved?.sandbox.memoryMb ?? 4096,
     }),
   });
-  registerServerAccess(bb, {
-    status,
-    listenPort: () => resolved?.listenPort ?? null,
-  });
+  registerServerAccess(bb, { status });
 
-  settings.onChange((next, prev) => {
-    // The token write fires onChange again, and that call does the reload.
-    if (lacksBastionToken(next)) {
-      void createBastionToken();
-      return;
-    }
-    const newConnection = (["mode", "bastionUrl", "bastionToken"] as const).some(
-      (key) => next[key] !== prev[key],
-    );
-    void (async () => {
-      await reload();
-      if (newConnection || resolved === null) restartTunnel?.();
-      resumeTunnel?.();
+  async function settingsChanged(): Promise<void> {
+    const previous = resolved;
+    await reload();
+    const changed = (...keys: (keyof ResolvedSettings)[]) =>
+      keys.some((key) => previous?.[key] !== resolved?.[key]);
+    if (changed("mode", "bastionUrl", "bastionToken")) restartTunnel?.();
+    resumeTunnel?.();
+    if (
+      resolved?.mode === "managed" &&
+      changed("mode", "ukcToken", "ukcMetro")
+    ) {
+      void runTask(setUp);
+    } else {
       void sync();
-      await refreshHealth();
-      bb.experimental_serverAccess.recheck();
-      publish();
-    })();
-  });
+    }
+    void refreshHealth().then(publish);
+  }
+
+  store.onConnectionChange(() => void settingsChanged());
+
+  async function setUp(): Promise<void> {
+    if (resolved?.mode !== "managed") return;
+    starting = true;
+    publish();
+    try {
+      if (launched !== null && isElsewhere(launched)) await leave(launched);
+      await start();
+    } catch (error) {
+      bb.log.warn(`could not start the bastion: ${describeError(error)}`);
+    } finally {
+      starting = false;
+    }
+  }
+
+  function managedBastion(settings: ResolvedSettings): ResolvedSettings | null {
+    return settings.mode === "managed" && settings.bastionUrl !== ""
+      ? settings
+      : null;
+  }
+
+  function isElsewhere(bastion: ResolvedSettings): boolean {
+    if (resolved === null) return false;
+    const orgs = [bastion, resolved].map(({ ukcToken }) =>
+      ukcOrgFromToken(ukcToken),
+    );
+    return (
+      bastion.ukcMetro !== resolved.ukcMetro ||
+      (!orgs.includes("") && orgs[0] !== orgs[1])
+    );
+  }
+
+  async function leave(bastion: ResolvedSettings): Promise<void> {
+    try {
+      const { sandboxes } = unwrap(
+        await createBastionClient(bastion).sandboxes.listSandboxes(),
+      );
+      if (sandboxes.every(({ name }) => isTemplateSeed(name))) {
+        await stopBastion({ settings: bastion });
+      }
+    } catch (error) {
+      bb.log.warn(`could not delete the old bastion: ${describeError(error)}`);
+    }
+    await forgetBastion();
+  }
+
+  async function forgetBastion(): Promise<void> {
+    launched = null;
+    health = null;
+    healthError = null;
+    await rememberBastionUrl("");
+    restartTunnel?.();
+  }
 
   bb.background.service("tunnel", {
     async start(signal) {
       while (!signal.aborted) {
         const current = resolved;
         if (current === null || current.bastionUrl === "") {
-          await wait(5_000, signal);
+          await wait(1_000, signal);
           continue;
         }
         const attempt = new AbortController();
@@ -390,13 +483,12 @@ export default async function plugin(bb: BbPluginApi) {
           onConnected: (connected) => {
             tunnelConnected = connected;
             if (connected) tunnelDisplaced = false;
-            bb.experimental_serverAccess.recheck();
             publish();
             if (connected) void sync();
           },
           onDisplaced: () => {
             tunnelDisplaced = true;
-            bb.experimental_serverAccess.recheck();
+            tunnelDueAt = 0;
             publish();
           },
         });
@@ -439,9 +531,14 @@ export default async function plugin(bb: BbPluginApi) {
     await sync();
   });
 
+  function runTask<T>(task: () => Promise<T>): Promise<T> {
+    const result = lastTask.then(task);
+    lastTask = result.catch(() => {});
+    return result;
+  }
+
   function sync(): Promise<void> {
-    lastSync = lastSync.then(syncOnce);
-    return lastSync;
+    return runTask(syncOnce);
   }
 
   async function syncOnce(): Promise<void> {
@@ -451,28 +548,46 @@ export default async function plugin(bb: BbPluginApi) {
     try {
       const result = await syncBastion({
         settings: resolved,
-        report: (text) => bb.log.info(text),
+        report: (text) => {
+          bb.log.info(text);
+          starting = true;
+          publish();
+        },
       });
       updateWaiting = result === "waiting";
     } catch (error) {
       bb.log.warn(`could not update the bastion: ${describeError(error)}`);
     }
+    if (starting) tunnelDueAt = Date.now() + TUNNEL_GRACE_MS;
+    starting = false;
     publish();
   }
 
   async function start(): Promise<{ url: string; created: boolean }> {
     if (resolved === null) throw new Error(describeMissing(missing));
-    const result = await startBastion({
-      settings: resolved,
-      report: (text) => bb.log.info(text),
-    });
-    await rememberBastionUrl(result.url);
-    restartTunnel?.();
-    resumeTunnel?.();
-    await refreshHealth();
-    bb.experimental_serverAccess.recheck();
+    const settings = resolved;
+    starting = true;
+    startError = null;
     publish();
-    return { url: result.url, created: result.created };
+    try {
+      const { url, created } = await startBastion({
+        settings,
+        report: (text) => bb.log.info(text),
+      });
+      launched = managedBastion({ ...settings, bastionUrl: url }) ?? launched;
+      await rememberBastionUrl(url);
+      tunnelDueAt = Date.now() + TUNNEL_GRACE_MS;
+      restartTunnel?.();
+      resumeTunnel?.();
+      return { url, created };
+    } catch (error) {
+      startError = explain(error);
+      throw new Error(startError);
+    } finally {
+      starting = false;
+      await refreshHealth();
+      publish();
+    }
   }
 
   async function stop(): Promise<{ deleted: boolean }> {
@@ -481,19 +596,19 @@ export default async function plugin(bb: BbPluginApi) {
       settings: resolved,
       report: (text) => bb.log.info(text),
     });
-    if (resolved.mode === "managed") await rememberBastionUrl("");
-    restartTunnel?.();
+    if (resolved.mode === "managed") await forgetBastion();
     updateWaiting = false;
-    health = null;
-    healthError = null;
-    bb.experimental_serverAccess.recheck();
+    tunnelDueAt = 0;
+    startError = null;
     publish();
     return result;
   }
 
   async function listSandboxes(): Promise<SandboxView[]> {
     const data = unwrap(await client().sandboxes.listSandboxes());
-    return data.sandboxes.map(toSandboxView);
+    return data.sandboxes
+      .filter(({ name }) => !isTemplateSeed(name))
+      .map(toSandboxView);
   }
 
   async function readSandbox(threadId: string): Promise<SandboxView | null> {
@@ -524,39 +639,20 @@ export default async function plugin(bb: BbPluginApi) {
     return { key: data.key, state: data.state };
   }
 
-  async function readSettings(): Promise<SettingsView> {
-    const values = await settings.get();
-    return {
-      mode: values.mode,
-      ukcMetro: values.ukcMetro ?? "",
-      ukcOrg: values.ukcOrg ?? "",
-      bastionUrl: values.bastionUrl ?? "",
-      bastionImage: values.bastionImage,
-      bastionVcpus: values.bastionVcpus,
-      bastionMemoryMb: values.bastionMemoryMb,
-      sandboxImage: values.sandboxImage,
-      sandboxRom: values.sandboxRom ?? "",
-      sandboxVcpus: values.sandboxVcpus,
-      sandboxMemoryMb: values.sandboxMemoryMb,
-      sandboxExtraEnv: values.sandboxExtraEnv,
-      sandboxPrepare: values.sandboxPrepare,
-      sandboxPrepareTimeout: values.sandboxPrepareTimeout,
-      sandboxCooldownMs: values.sandboxCooldownMs,
-      sandboxTtl: values.sandboxTtl,
-      templateEnabled: values.templateEnabled,
-      listenPort: values.listenPort,
-      hasUkcToken: (values.ukcToken ?? "") !== "",
-      hasBastionToken: (values.bastionToken ?? "") !== "",
-    };
+  function readSettings(): SettingsView {
+    return { ...store.settings(), builtInImage: DEFAULT_IMAGE };
+  }
+
+  async function updateSettings(patch: SettingsPatch): Promise<SettingsView> {
+    await store.update(patch);
+    await settingsChanged();
+    return readSettings();
   }
 
   bb.rpc.register(rpcContract, {
-    "bastion.status": async () => {
-      await refreshHealth();
-      return currentStatus();
-    },
-    "bastion.start": () => start(),
-    "bastion.stop": () => stop(),
+    "bastion.status": () => readStatus(),
+    "bastion.start": () => runTask(start),
+    "bastion.stop": () => runTask(stop),
     "sandboxes.list": async () => ({ sandboxes: await listSandboxes() }),
     "sandboxes.get": async ({ threadId }) => {
       const sandbox = await readSandbox(threadId);
@@ -568,6 +664,7 @@ export default async function plugin(bb: BbPluginApi) {
     "sandboxes.deleteAll": async () => ({ deleted: await deleteAllSandboxes() }),
     "template.warm": ({ force }) => warmTemplate(force ?? false),
     "settings.read": () => readSettings(),
+    "settings.update": (patch) => updateSettings(patch),
   });
 
   function formatStatus(view: BastionStatus): string {
@@ -611,6 +708,33 @@ export default async function plugin(bb: BbPluginApi) {
       .join("\n");
   }
 
+  function parseSetting(key: string, value: string): SettingsPatch {
+    if (key === "bastionToken") return { bastionToken: value };
+    const known = SETTING_KEYS.find((name) => name === key);
+    if (known === undefined) {
+      throw new PluginCliError(`There is no setting with the name ${key}.`, {
+        hint: `Use one of these: ${[...SETTING_KEYS, "bastionToken"].join(", ")}.`,
+      });
+    }
+    if (typeof store.settings()[known] === "string") return { [known]: value };
+    try {
+      return { [known]: JSON.parse(value) };
+    } catch {
+      throw new PluginCliError(`The value of ${key} must be JSON.`, {
+        hint: `Run \`bb unikraft-cloud settings show\` to see the value that it has now.`,
+      });
+    }
+  }
+
+  function formatSettings(): string {
+    return Object.entries(store.settings())
+      .map(
+        ([key, value]) =>
+          `${key.padEnd(13)} ${typeof value === "string" ? value : JSON.stringify(value)}`,
+      )
+      .join("\n");
+  }
+
   const jsonOption = {
     json: { type: "boolean", description: "Print the result as JSON" },
   } as const;
@@ -649,9 +773,39 @@ export default async function plugin(bb: BbPluginApi) {
           options: jsonOption,
           run: ({ options }) =>
             guarded(async () => {
-              await refreshHealth();
-              const view = currentStatus();
+              const view = await readStatus();
               return reply(options.json, view, formatStatus(view));
+            }),
+        }),
+        "settings show": cliCommand({
+          summary: "Show the settings of the sandboxes and the bastion",
+          aliases: ["settings"],
+          options: jsonOption,
+          run: ({ options }) =>
+            guarded(async () =>
+              reply(options.json, store.settings(), formatSettings()),
+            ),
+        }),
+        "settings set": cliCommand({
+          summary: "Change one setting",
+          options: jsonOption,
+          positionals: [
+            {
+              name: "key",
+              description: "A name that `settings show` prints, or bastionToken",
+              required: true,
+            },
+            {
+              name: "value",
+              description: "Text, or JSON for a number, a list or an object",
+              required: true,
+            },
+          ],
+          run: ({ options, positionals }) =>
+            guarded(async () => {
+              const { key, value } = positionals;
+              await updateSettings(parseSetting(key, value));
+              return reply(options.json, store.settings(), `Saved ${key}.`);
             }),
         }),
         "bastion start": cliCommand({
@@ -660,7 +814,7 @@ export default async function plugin(bb: BbPluginApi) {
           options: jsonOption,
           run: ({ options }) =>
             guarded(async () => {
-              const result = await start();
+              const result = await runTask(start);
               return reply(
                 options.json,
                 result,
@@ -674,7 +828,7 @@ export default async function plugin(bb: BbPluginApi) {
           options: jsonOption,
           run: ({ options }) =>
             guarded(async () => {
-              const result = await stop();
+              const result = await runTask(stop);
               return reply(
                 options.json,
                 result,
@@ -772,6 +926,20 @@ export default async function plugin(bb: BbPluginApi) {
       },
     }),
   );
+
+  if (store.formIsOld) {
+    bb.background.service("reload-settings-form", {
+      // bb waits for this service before it reloads the plugin, so the service
+      // must not wait for the reload.
+      async start() {
+        bb.sdk.plugins
+          .reload({ pluginId: bb.pluginId })
+          .catch((error: unknown) =>
+            console.warn(`unikraft-cloud: ${describeError(error)}`),
+          );
+      },
+    });
+  }
 
   void refreshHealth().then(publish);
 

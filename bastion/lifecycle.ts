@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { ResolvedSettings } from "../configuration";
 import { BastionError, createBastionClient, unwrap } from "./client";
 import { pinImage } from "./registry";
-import { type FetchLike } from "./transport";
+import { isUnauthorized, type FetchLike } from "./transport";
 
 export const BASTION_INSTANCE_NAME = "bb-bastion";
 export const BASTION_CONFIG_ROM_NAME = "bb-bastion-config";
@@ -12,11 +12,19 @@ export const BASTION_INTERNAL_PORT = 8080;
 export const BASTION_PUBLIC_PORT = 443;
 export const SANDBOX_NAME_PREFIX = "bbx-";
 const TEMPLATE_NAME_PREFIX = `${SANDBOX_NAME_PREFIX}tpl-`;
+export const SANDBOX_LISTEN_PORT = 7443;
+const SANDBOX_PREPARE_TIMEOUT = "5m";
+const BASTION_VCPUS = 1;
+const BASTION_MEMORY_MB = 1024;
 export const PROXY_HEARTBEAT_REWRITE_MS = 3_600_000;
 export const PROXY_WAKE_TIMEOUT = "10s";
 export const SWEEP_INTERVAL = "5m";
 export const SANDBOX_ROM_ENV = "BB_BASTION_SANDBOX_ROM";
 export const CONFIG_HASH_ENV = "BB_PLUGIN_CONFIG_HASH";
+
+export function isTemplateSeed(sandboxName: string): boolean {
+  return sandboxName.startsWith(TEMPLATE_NAME_PREFIX);
+}
 
 export interface UkcInstance {
   uuid: string;
@@ -82,6 +90,10 @@ export function consoleInstanceUrl(
   return `${UKC_CONSOLE_URL}/org/${encodeURIComponent(org)}/instances/${encodeURIComponent(metro)}/${encodeURIComponent(name)}`;
 }
 
+export function consoleOrgUrl(org: string): string {
+  return `${UKC_CONSOLE_URL}/org/${encodeURIComponent(org)}/instances`;
+}
+
 export function ukcOrgFromToken(token: string): string {
   const raw = token.trim();
   if (raw === "") return "";
@@ -94,7 +106,7 @@ export function ukcOrgFromToken(token: string): string {
   const user = decoded.split(":")[0] ?? "";
   const subject = user.startsWith("robot$") ? user.slice("robot$".length) : user;
   const name = subject.split(".")[0] ?? "";
-  return /^[a-z0-9][a-z0-9-]*$/iu.test(name) ? name : "";
+  return /^[a-z0-9][a-z0-9_-]*$/iu.test(name) ? name : "";
 }
 
 function yamlString(value: string): string {
@@ -122,7 +134,7 @@ export function renderBastionConfig(settings: ResolvedSettings): string {
     `  image: ${yamlString(settings.sandbox.image)}`,
     `  vcpus: ${settings.sandbox.vcpus}`,
     `  memory_mb: ${settings.sandbox.memoryMb}`,
-    `  listen_port: ${settings.listenPort}`,
+    `  listen_port: ${SANDBOX_LISTEN_PORT}`,
     `  name_prefix: ${yamlString(SANDBOX_NAME_PREFIX)}`,
     `  ttl: ${yamlString(settings.sandbox.ttl)}`,
     "  scale_to_zero:",
@@ -130,9 +142,9 @@ export function renderBastionConfig(settings: ResolvedSettings): string {
     "  extra_env:",
     ...(extraEnv.length === 0 ? ["    {}"] : extraEnv),
     ...(prepare.length === 0 ? ["  prepare: []"] : ["  prepare:", ...prepare]),
-    `  prepare_timeout: ${yamlString(settings.sandbox.prepareTimeout)}`,
+    `  prepare_timeout: ${yamlString(SANDBOX_PREPARE_TIMEOUT)}`,
     "template:",
-    `  enabled: ${settings.templateEnabled}`,
+    "  enabled: true",
     "proxy:",
     `  heartbeat_rewrite_ms: ${PROXY_HEARTBEAT_REWRITE_MS}`,
     `  wake_timeout: ${yamlString(PROXY_WAKE_TIMEOUT)}`,
@@ -178,8 +190,8 @@ export function buildCreateRequest(
   return {
     name: BASTION_INSTANCE_NAME,
     image: settings.bastionImage,
-    vcpus: settings.bastionVcpus,
-    memory_mb: settings.bastionMemoryMb,
+    vcpus: BASTION_VCPUS,
+    memory_mb: BASTION_MEMORY_MB,
     autostart: true,
     restart_policy: "always",
     env: bastionEnv(settings),
@@ -240,7 +252,10 @@ async function ukcCall<T>(
   }
   if (!response.ok || envelope.status === "error") {
     throw new UkcError(
-      envelope.message ?? `Unikraft Cloud returned HTTP ${response.status}.`,
+      response.status === 401
+        ? "Unikraft Cloud refused the token. Make a new one in the console and paste it in the plugin settings."
+        : (envelope.message ??
+          `Unikraft Cloud returned HTTP ${response.status}.`),
       envelope.errors?.[0]?.status ?? response.status,
     );
   }
@@ -301,6 +316,7 @@ export async function waitUntilReady(
       if (envelope.status === "success" && envelope.data?.ready === true) return;
       last = envelope.message ?? "The bastion is not ready yet.";
     } catch (error) {
+      if (isUnauthorized(error)) throw error;
       last = error instanceof Error ? error.message : String(error);
     }
     if (waited >= timeout) break;
@@ -339,7 +355,6 @@ async function waitAndWarm(
 ): Promise<void> {
   options.report?.("Waiting for the bastion…");
   await waitUntilReady(options, url);
-  if (!options.settings.templateEnabled) return;
   options.report?.("Warming the sandbox template…");
   const client = createBastionClient(
     { bastionUrl: url, bastionToken: options.settings.bastionToken },
@@ -443,7 +458,7 @@ export async function syncBastion(
   const { sandboxes } = unwrap(await client.sandboxes.listSandboxes());
   const busy = sandboxes.some(
     ({ name, state }) =>
-      !name.startsWith(TEMPLATE_NAME_PREFIX) &&
+      !isTemplateSeed(name) &&
       (state === "creating" || state === "running"),
   );
   if (busy) return "waiting";
