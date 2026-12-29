@@ -4,6 +4,7 @@ import type { BbBastionPluginApi } from "../bastion/api/index";
 import type { models } from "../bastion/api/api/index.gen";
 import { BastionError, unwrap } from "../bastion/client";
 import { BastionRequestError } from "../bastion/transport";
+import { machineName } from "../lib/machine-line";
 import {
   MACHINE_PROVIDER_ID,
   PROVIDER_DISPLAY_NAME,
@@ -67,13 +68,6 @@ export function isNotFound(error: unknown): boolean {
   if (error instanceof BastionError) return error.status === 404;
   if (error instanceof BastionRequestError) return error.status === 404;
   return false;
-}
-
-export function machineName(instanceName: string): string {
-  const name = instanceName.trim();
-  return name === ""
-    ? "Unikraft Cloud sandbox"
-    : `Unikraft Cloud sandbox ${name}`;
 }
 
 export function sandboxExecutor(

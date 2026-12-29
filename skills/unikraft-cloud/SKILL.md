@@ -19,7 +19,7 @@ as the plugin's settings section: everything below can be done from either.
 | `bb unikraft-cloud bastion start` | Create the bastion (managed mode) or wait for it (external mode). The bastion builds the sandbox template when it starts. |
 | `bb unikraft-cloud bastion stop` | Delete the bastion. Sandboxes stay in standby. |
 | `bb unikraft-cloud sandbox list` | List every sandbox with its state, size and the URL of every port it publishes. |
-| `bb unikraft-cloud sandbox show <thread-id>` | Show the state, size and published URLs of the sandbox serving one thread, and its console link. bb's machine line under the input names the same sandbox and its state sits in the thread header. |
+| `bb unikraft-cloud sandbox show <thread-id>` | Show the state, size and published URLs of the sandbox serving one thread, and its console link. bb's machine line under the input shows the short name of the same sandbox (`btngfu6amd` for `bbx-thr-btngfu6amd`), and its state sits in the context row above the composer. |
 | `bb unikraft-cloud sandbox delete-all --yes` | Delete every sandbox and its filesystem. Without `--yes`, the command deletes nothing and exits with 1. |
 | `bb unikraft-cloud template warm [--force]` | Ask the bastion to build the sandbox template ahead of the first thread. The command returns at once with the template state, and the build continues in the background; read it with `status`. `--force` builds the template again. |
 
@@ -74,8 +74,8 @@ JSON:
   over HTTP and everything else over HTTPS, so port 8080 is reached at
   `https://<generated>.<metro>.unikraft.app:8080`. Unikraft Cloud generates
   that hostname and it does not follow from the sandbox's name, so read the
-  URLs from `sandbox <thread-id>` once the sandbox exists, or from the menu
-  beside the sandbox's state in the thread header.
+  URLs from `sandbox show <thread-id>` once the sandbox exists, or from the
+  menu beside the sandbox's state in the context row above the composer.
 
 There is no flag for these: a thread is created with them in the picker, and
 they cannot be changed afterwards without a new thread.
