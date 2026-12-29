@@ -555,9 +555,7 @@ describe("server access provider", () => {
         signal: new AbortController().signal,
       });
 
-    expect((await provider?.availability())?.serverUrl).toBe(
-      "http://127.0.0.1:7443",
-    );
+    expect(await provider?.availability()).toEqual({ status: "available" });
     expect(await acquire("sandbox")).toEqual({
       id: "sandbox",
       serverUrl: "http://127.0.0.1:7443",

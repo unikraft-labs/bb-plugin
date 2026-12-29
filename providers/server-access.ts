@@ -25,12 +25,9 @@ export function registerServerAccess(
     // With the `serverRoutes` experiment on, bb ranks "relay" above "custom".
     // This address answers only inside a sandbox.
     routeKind: "custom",
-    availability() {
-      const port = deps.listenPort();
-      const availability = toAvailability(deps.status());
-      if (port === null) return availability;
-      return { ...availability, serverUrl: loopbackUrl(port) };
-    },
+    // bb shows "Machines cannot reach this bb yet" and blocks a new thread if the
+    // only address here is a loopback one, so this route reports no address.
+    availability: () => toAvailability(deps.status()),
     async acquire(context) {
       const host = await bb.sdk.hosts.get({ hostId: context.hostId });
       if (host.machineProviderId !== MACHINE_PROVIDER_ID) {
