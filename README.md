@@ -146,8 +146,8 @@ is named after the first 8 characters of its UUID: `Unikraft Cloud (ec699ee2)`.
 It has no link and no pill. To find its instance, run
 `bb unikraft-cloud sandbox list`.
 
-`bb unikraft-cloud sandbox <thread-id>` prints the same state and link on the
-command line.
+`bb unikraft-cloud sandbox show <thread-id>` prints the state and the link of a
+thread's sandbox on the command line.
 
 bb owns the sandbox from there: archiving or deleting the thread deletes its
 sandbox. Stopping the bastion leaves sandboxes in standby; **Delete all
