@@ -65,17 +65,18 @@ A sandbox reaches this server through the bastion and the plugin's tunnel, at
 `http://127.0.0.1:<listen port>`. That address answers only inside a sandbox, so
 the plugin does not give it to other machines.
 
-If the **Multiple server routes and device sign-in** experiment is on, put
-**Unikraft Cloud** first under **Settings → Machines → How devices reach this
-server**, or run `bb server access order unikraft-cloud`. With that experiment,
-bb sends every route to a sandbox, and a sandbox that reconnects uses the first
-one that answers. On another route it does not go through the bastion, and it
-cannot sleep between turns.
+The order of the routes under **Settings → Machines** does not matter to a
+sandbox, but bb needs one working route to enroll it. bb 0.50 and earlier try
+only the default machine access. If a sandbox cannot enroll there, choose
+**Unikraft Cloud** in **Settings → Machines**.
 
-If the experiment is off, the order does not matter to a sandbox, but bb needs
-one working route to enroll it. bb 0.50 and earlier try only the default machine
-access. If a sandbox cannot enroll there, choose **Unikraft Cloud** in
-**Settings → Machines**.
+The bastion hides the other routes from a sandbox, because a sandbox that uses
+one does not go through the bastion and cannot sleep between turns. This needs
+bastion 0.1.3 or later. A sandbox from before that version can keep a route that
+it already knows, so delete it and start a new one.
+
+`bb connect expose` does not work for a port in a sandbox. Add the port under
+**Exposed ports** when you start the thread instead.
 
 ## Start the bastion
 
