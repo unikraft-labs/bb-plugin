@@ -94,7 +94,7 @@ export function ukcOrgFromToken(token: string): string {
   const user = decoded.split(":")[0] ?? "";
   const subject = user.startsWith("robot$") ? user.slice("robot$".length) : user;
   const name = subject.split(".")[0] ?? "";
-  return /^[a-z0-9][a-z0-9-]*$/iu.test(name) ? name : "";
+  return /^[a-z0-9][a-z0-9_-]*$/iu.test(name) ? name : "";
 }
 
 function yamlString(value: string): string {

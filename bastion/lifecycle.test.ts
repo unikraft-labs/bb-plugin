@@ -585,17 +585,12 @@ describe("consoleInstanceUrl", () => {
 });
 
 describe("ukcOrgFromToken", () => {
-  it("reads the organisation out of a robot token", () => {
-    const token = Buffer.from(
-      "robot$acme.users.kraftcloud:secret",
-      "utf8",
-    ).toString("base64");
-    expect(ukcOrgFromToken(token)).toBe("acme");
-  });
-
-  it("accepts a token whose user is the organisation", () => {
-    const token = Buffer.from("acme:secret", "utf8").toString("base64");
-    expect(ukcOrgFromToken(token)).toBe("acme");
+  it.each([
+    ["robot$acme.users.kraftcloud:secret", "acme"],
+    ["robot$acme_labs.users.kraftcloud:secret", "acme_labs"],
+    ["acme:secret", "acme"],
+  ])("reads the organization out of %s", (token, org) => {
+    expect(ukcOrgFromToken(Buffer.from(token).toString("base64"))).toBe(org);
   });
 
   it("gives up on a token it cannot read", () => {
