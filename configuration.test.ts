@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   defaultSandboxRom,
+  describeMissing,
   isResolved,
   resolve,
   type SettingValues,
@@ -107,6 +108,40 @@ describe("resolve", () => {
     expect(isResolved(result) && result.sandbox.prepareTimeout).toBe("5m");
   });
 
+  it("uses the default for an empty image or duration", () => {
+    const result = resolve(
+      values({ sandboxImage: " ", sandboxPrepareTimeout: "", sandboxTtl: "" }),
+      "0.43.1",
+    );
+    expect(isResolved(result) && result.sandbox).toMatchObject({
+      image: "debian:latest",
+      prepareTimeout: "5m",
+      ttl: "168h",
+    });
+  });
+
+  it.each([
+    ["sandboxTtl", "7d"],
+    ["sandboxTtl", "168"],
+    ["sandboxTtl", "-1h"],
+    ["sandboxPrepareTimeout", "5 m"],
+    ["sandboxPrepareTimeout", "0s"],
+  ])("rejects a %s of %j, which stops the bastion", (key, value) => {
+    expect(resolve(values({ [key]: value }), "0.43.1")).toEqual({
+      missing: [key],
+    });
+  });
+
+  it.each(["0", "1h30m", "1.5h", " 90s "])("accepts a lifetime of %j", (ttl) => {
+    const result = resolve(values({ sandboxTtl: ttl }), "0.43.1");
+    expect(isResolved(result) && result.sandbox.ttl).toBe(ttl.trim());
+  });
+
+  it("raises a cooldown of zero, which stops the bastion", () => {
+    const result = resolve(values({ sandboxCooldownMs: 0 }), "0.43.1");
+    expect(isResolved(result) && result.sandbox.cooldownMs).toBe(1);
+  });
+
   it("resolves no prepare commands from an empty setting", () => {
     const result = resolve(values({ sandboxPrepare: "  \n " }), "0.43.1");
     expect(isResolved(result) && result.sandbox.prepare).toEqual([]);
@@ -119,5 +154,15 @@ describe("resolve", () => {
     expect(resolve(values({ sandboxExtraEnv: "nope" }), "0.43.1")).toEqual({
       missing: ["sandboxExtraEnv"],
     });
+  });
+});
+
+describe("describeMissing", () => {
+  it("separates an empty setting from one with a value to correct", () => {
+    expect(describeMissing(["ukcToken", "sandboxTtl"])).toBe(
+      "Unikraft Cloud needs Unikraft Cloud token in its plugin settings. " +
+        "Correct the Unikraft Cloud plugin settings. " +
+        "Sandbox lifetime must be a duration, such as 168h.",
+    );
   });
 });
