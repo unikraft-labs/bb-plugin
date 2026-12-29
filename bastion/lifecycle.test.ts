@@ -256,6 +256,25 @@ describe("startBastion", () => {
     expect(calls.some((call) => call.method === "POST" && call.url.endsWith("/v1/instances"))).toBe(false);
   });
 
+  it("starts an instance that is stopped", async () => {
+    const calls: Call[] = [];
+    const fetchImpl = router((call) => {
+      if (call.url.includes("/v1/instances?details")) {
+        return json({ status: "success", op_time_us: 1, data: { instances: [{ ...INSTANCE, state: "stopped" }] } });
+      }
+      if (call.url.endsWith("/v1/health")) return HEALTH.clone();
+      return json({ status: "success", op_time_us: 1, data: {} });
+    }, calls);
+    await startBastion({
+      settings: settings(),
+      fetch: fetchImpl,
+      sleep: async () => {},
+    });
+    const start = calls.find((call) => call.url.endsWith("/v1/instances/start"));
+    expect(start?.method).toBe("PUT");
+    expect(start?.body).toEqual([{ uuid: "instance-uuid" }]);
+  });
+
   it("retries health until the bastion answers", async () => {
     let attempts = 0;
     const fetchImpl = router((call) => {

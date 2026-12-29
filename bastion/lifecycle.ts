@@ -322,6 +322,11 @@ export async function startBastion(
   } else {
     report?.("Reusing the bastion instance…");
     instance = existing;
+    if (instance.state === "stopped") {
+      await ukcCall<unknown>(options, "PUT", "/v1/instances/start", [
+        { uuid: instance.uuid },
+      ]);
+    }
   }
 
   if (instance.url === null) {
