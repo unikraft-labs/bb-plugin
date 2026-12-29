@@ -30,8 +30,6 @@ function settings(overrides: Partial<ResolvedSettings> = {}): ResolvedSettings {
     bastionUrl: "",
     bastionToken: "bastion-token",
     bastionImage: "index.unikraft.io/plugins/bb-bastion:latest",
-    bastionVcpus: 1,
-    bastionMemoryMb: 1024,
     sandbox: {
       image: "debian:latest",
       rom: ROM,
@@ -39,12 +37,9 @@ function settings(overrides: Partial<ResolvedSettings> = {}): ResolvedSettings {
       memoryMb: 4096,
       extraEnv: {},
       prepare: [],
-      prepareTimeout: "5m",
       cooldownMs: 5000,
       ttl: "168h",
     },
-    templateEnabled: true,
-    listenPort: 7443,
     ...overrides,
   };
 }
@@ -397,6 +392,10 @@ describe("syncBastion", () => {
     return settings({ sandbox: { ...settings().sandbox, rom } });
   }
 
+  function withTtl(rom: string): ResolvedSettings {
+    return settings({ sandbox: { ...settings().sandbox, rom, ttl: "24h" } });
+  }
+
   function envOf(current: ResolvedSettings): Record<string, string> {
     return buildCreateRequest(current).env as Record<string, string>;
   }
@@ -456,18 +455,18 @@ describe("syncBastion", () => {
     [
       "old settings and sandboxes that do not run",
       {
-        settings: { listenPort: 7444 },
+        settings: withTtl(ROM),
         sandboxes: [sandbox("standby"), sandbox("stopped")],
       },
-      { ...withRom(PINNED_ROM), listenPort: 7444 },
+      withTtl(PINNED_ROM),
     ],
     [
       "old settings and a template build that runs",
       {
-        settings: { listenPort: 7444 },
+        settings: withTtl(ROM),
         sandboxes: [{ name: "bbx-tpl-717cea0726ab", state: "running" }],
       },
-      { ...withRom(PINNED_ROM), listenPort: 7444 },
+      withTtl(PINNED_ROM),
     ],
     [
       "an old Unikraft Cloud token",
@@ -478,10 +477,10 @@ describe("syncBastion", () => {
       "old settings when the ROM is not published",
       {
         env: envOf(withRom(OLD_ROM)),
-        settings: { listenPort: 7444 },
+        settings: withTtl(ROM),
         published: false,
       },
-      { ...withRom(OLD_ROM), listenPort: 7444 },
+      withTtl(OLD_ROM),
     ],
     [
       "another ROM than the one from another registry",
@@ -518,12 +517,12 @@ describe("syncBastion", () => {
     [
       "a sandbox runs",
       "waiting",
-      { settings: { listenPort: 7444 }, sandboxes: [sandbox("standby"), sandbox("running")] },
+      { settings: withTtl(ROM), sandboxes: [sandbox("standby"), sandbox("running")] },
     ],
     [
       "a sandbox starts",
       "waiting",
-      { settings: { listenPort: 7444 }, sandboxes: [sandbox("creating")] },
+      { settings: withTtl(ROM), sandboxes: [sandbox("creating")] },
     ],
     [
       "only the ROM changed and it is not published",
