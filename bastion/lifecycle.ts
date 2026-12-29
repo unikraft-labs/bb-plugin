@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { ResolvedSettings } from "../configuration";
 import { BastionError, createBastionClient, unwrap } from "./client";
 import { pinImage } from "./registry";
-import { type FetchLike } from "./transport";
+import { isUnauthorized, type FetchLike } from "./transport";
 
 export const BASTION_INSTANCE_NAME = "bb-bastion";
 export const BASTION_CONFIG_ROM_NAME = "bb-bastion-config";
@@ -240,7 +240,10 @@ async function ukcCall<T>(
   }
   if (!response.ok || envelope.status === "error") {
     throw new UkcError(
-      envelope.message ?? `Unikraft Cloud returned HTTP ${response.status}.`,
+      response.status === 401
+        ? "Unikraft Cloud refused the token. Make a new one in the console and paste it in the plugin settings."
+        : (envelope.message ??
+          `Unikraft Cloud returned HTTP ${response.status}.`),
       envelope.errors?.[0]?.status ?? response.status,
     );
   }
@@ -301,6 +304,7 @@ export async function waitUntilReady(
       if (envelope.status === "success" && envelope.data?.ready === true) return;
       last = envelope.message ?? "The bastion is not ready yet.";
     } catch (error) {
+      if (isUnauthorized(error)) throw error;
       last = error instanceof Error ? error.message : String(error);
     }
     if (waited >= timeout) break;

@@ -339,6 +339,29 @@ describe("startBastion", () => {
     expect(attempts).toBe(3);
   });
 
+  it("does not wait for a bastion that refuses the token", async () => {
+    let attempts = 0;
+    const fetch = router((call) => {
+      if (call.url.endsWith("/v1/health")) {
+        attempts += 1;
+        return new Response("unauthorized", { status: 401 });
+      }
+      return json({ status: "success", op_time_us: 1, data: { instances: [INSTANCE] } });
+    });
+    await expect(
+      startBastion({ settings: settings(), fetch, sleep: async () => {} }),
+    ).rejects.toThrow("HTTP 401");
+    expect(attempts).toBe(1);
+  });
+
+  it("says what to do when Unikraft Cloud refuses the token", async () => {
+    const fetch = async () =>
+      json({ status: "error", errors: [{ status: 401 }] }, 401);
+    await expect(startBastion({ settings: settings(), fetch })).rejects.toThrow(
+      "Unikraft Cloud refused the token. Make a new one",
+    );
+  });
+
   it("creates nothing in external mode", async () => {
     const calls: Call[] = [];
     const fetchImpl = router(

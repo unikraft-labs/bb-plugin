@@ -28,6 +28,10 @@ export class BastionRequestError extends Error {
   }
 }
 
+export function isUnauthorized(error: unknown): boolean {
+  return error instanceof BastionRequestError && error.status === 401;
+}
+
 function appendQuery(path: string, query: RequestArgs["query"]): string {
   if (query === undefined) return path;
   const params = new URLSearchParams();
