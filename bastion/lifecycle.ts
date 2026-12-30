@@ -20,6 +20,7 @@ export const PROXY_HEARTBEAT_REWRITE_MS = 3_600_000;
 export const PROXY_WAKE_TIMEOUT = "10s";
 export const SWEEP_INTERVAL = "5m";
 export const SANDBOX_ROM_ENV = "BB_BASTION_SANDBOX_ROM";
+export const BASTION_IMAGE_ENV = "BB_PLUGIN_BASTION_IMAGE";
 export const CONFIG_HASH_ENV = "BB_PLUGIN_CONFIG_HASH";
 
 export function isTemplateSeed(sandboxName: string): boolean {
@@ -160,6 +161,7 @@ function bastionEnv(settings: ResolvedSettings): Record<string, string> {
     UKC_METRO: settings.ukcMetro,
     BASTION_TOKEN: settings.bastionToken,
     [SANDBOX_ROM_ENV]: settings.sandbox.rom,
+    [BASTION_IMAGE_ENV]: settings.bastionImage,
     // The platform does not return the contents of an inline ROM, and it masks
     // the value of a token, so syncBastion compares this hash to find a changed
     // setting.
@@ -328,7 +330,7 @@ export async function waitUntilReady(
 
 function runs(instance: BastionInstance, settings: ResolvedSettings): boolean {
   const env = bastionEnv(settings);
-  return [SANDBOX_ROM_ENV, CONFIG_HASH_ENV].every(
+  return [SANDBOX_ROM_ENV, BASTION_IMAGE_ENV, CONFIG_HASH_ENV].every(
     (key) => instance.env[key] === env[key],
   );
 }
@@ -363,20 +365,30 @@ async function waitAndWarm(
   await client.template.warmTemplate({ body: {} });
 }
 
-async function withPinnedRom(
+async function withPinnedImages(
   options: LifecycleOptions,
 ): Promise<ResolvedSettings> {
   const { settings } = options;
-  const { rom } = settings.sandbox;
-  try {
-    const pinned = await pinImage(rom, settings.ukcToken, options.fetch);
-    return { ...settings, sandbox: { ...settings.sandbox, rom: pinned ?? rom } };
-  } catch (error) {
-    options.report?.(
-      `Using ${rom} without its digest: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    return settings;
-  }
+  const pin = async (reference: string): Promise<string> => {
+    try {
+      const pinned = await pinImage(
+        reference,
+        settings.ukcToken,
+        options.fetch,
+      );
+      return pinned ?? reference;
+    } catch (error) {
+      options.report?.(
+        `Using ${reference} without its digest: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return reference;
+    }
+  };
+  const [bastionImage, rom] = await Promise.all([
+    pin(settings.bastionImage),
+    pin(settings.sandbox.rom),
+  ]);
+  return { ...settings, bastionImage, sandbox: { ...settings.sandbox, rom } };
 }
 
 export async function startBastion(
@@ -401,7 +413,7 @@ export async function startBastion(
       options,
       "POST",
       "/v1/instances",
-      buildCreateRequest(await withPinnedRom(options)),
+      buildCreateRequest(await withPinnedImages(options)),
     );
     const record = data.instances?.[0];
     if (record === undefined) {
@@ -436,18 +448,23 @@ export async function syncBastion(
 ): Promise<SyncResult> {
   const { settings } = options;
   if (settings.mode === "external") return "current";
-  const published = await pinImage(
-    settings.sandbox.rom,
-    settings.ukcToken,
-    options.fetch,
+  const [publishedImage, publishedRom] = await Promise.all(
+    [settings.bastionImage, settings.sandbox.rom].map((reference) =>
+      pinImage(reference, settings.ukcToken, options.fetch),
+    ),
   );
 
   const instance = await findBastionInstance(options);
   if (instance === null || instance.url === null) return "current";
   if (instance.state !== "running") return "current";
-  const rom = published ?? instance.env[SANDBOX_ROM_ENV];
-  if (rom === undefined) return "current";
-  const wanted = { ...settings, sandbox: { ...settings.sandbox, rom } };
+  const bastionImage = publishedImage ?? instance.env[BASTION_IMAGE_ENV];
+  const rom = publishedRom ?? instance.env[SANDBOX_ROM_ENV];
+  if (bastionImage === undefined || rom === undefined) return "current";
+  const wanted = {
+    ...settings,
+    bastionImage,
+    sandbox: { ...settings.sandbox, rom },
+  };
   if (runs(instance, wanted)) return "current";
 
   const client = createBastionClient(
@@ -464,10 +481,11 @@ export async function syncBastion(
   if (busy) return "waiting";
 
   options.report?.(
-    `Restarting the bastion with the saved settings and the sandbox ROM ${rom}…`,
+    `Restarting the bastion with the saved settings, the image ${bastionImage} and the sandbox ROM ${rom}…`,
   );
   const target = { uuid: instance.uuid };
   await ukcCall<unknown>(options, "PATCH", "/v1/instances", [
+    { ...target, prop: "image", op: "set", value: bastionImage },
     { ...target, prop: "env", op: "add", value: bastionEnv(wanted) },
     { ...target, prop: "roms", op: "set", value: [configRom(wanted)] },
   ]);

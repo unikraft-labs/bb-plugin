@@ -45,7 +45,7 @@ export const DISPLACED_MESSAGE =
   "or select Start bastion to take this one back.";
 
 const PENDING_UPDATE_MESSAGE =
-  "The bastion restarts with the saved settings and sandbox ROM when no sandbox runs.";
+  "The bastion restarts with an update or the saved settings when no sandbox runs.";
 
 const OTHER_BASTION_MESSAGE =
   "Another bb, or an earlier install of this plugin, started the bastion in this metro. " +
@@ -523,7 +523,7 @@ export default async function plugin(bb: BbPluginApi) {
     publish();
   });
 
-  bb.background.schedule("update-sandbox-rom", "*/5 * * * *", async () => {
+  bb.background.schedule("update-bastion", "*/5 * * * *", async () => {
     await reload();
     await sync();
   });

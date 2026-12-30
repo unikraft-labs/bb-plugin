@@ -72,7 +72,7 @@ These are under **Advanced**:
 | Delete a stopped sandbox after | `ttl` | `168h` | A duration in hours or minutes. |
 | Another metro | `otherMetro` | none | For a metro that is not in the list. It replaces the one that you selected. |
 | Sandbox ROM | `sandboxRom` | the ROM for this bb version | The bastion [changes to a new ROM](#updates-of-the-bastion) by itself. |
-| Bastion image | `bastionImage` | `index.unikraft.io/plugins/bb-bastion:latest` | A new image applies after you stop the bastion and start it again. |
+| Bastion image | `bastionImage` | `index.unikraft.io/plugins/bb-bastion:latest` | The bastion [changes to a new image](#updates-of-the-bastion) by itself. |
 | Your own bastion | `mode`, `bastionUrl`, `bastionToken` | the plugin makes one | See [Your own bastion](#your-own-bastion). |
 
 A change to a sandbox setting [restarts the bastion](#updates-of-the-bastion).
@@ -144,8 +144,8 @@ you start the thread instead.
 
 ## Updates of the bastion
 
-The plugin restarts the bastion that it made when its settings or its sandbox
-ROM are old. It does this only when no sandbox starts or runs. Until
+The plugin restarts the bastion that it made when its settings, its image or its
+sandbox ROM are old. It does this only when no sandbox starts or runs. Until
 then, `bb unikraft-cloud status` and the settings page show that an update
 waits. The restart takes a few seconds. The bastion keeps its URL, and sandboxes
 in standby wake as before.
@@ -155,12 +155,16 @@ sandboxes get the new ones.
 
 **Settings.** A change applies within a minute when no sandbox runs. This is
 true for each sandbox setting, and for a new Unikraft Cloud token of the same
-organization. A new bastion image applies only after you run
-`bb unikraft-cloud bastion stop`, then `bb unikraft-cloud bastion start`.
+organization.
 
 **Metro or organization.** If you select another metro, or enter a token of
 another organization, the plugin starts a bastion there. It deletes the old
 bastion only if that bastion has no sandboxes.
+
+**Bastion image.** The plugin looks for a new image every five minutes. The
+default tag is `latest`, so the bastion changes to each new version. To stay on
+one version, set the bastion image to its tag, such as
+`index.unikraft.io/plugins/bb-bastion:0.1.4`.
 
 **Sandbox ROM.** The sandbox ROM holds bb and the agent tools that a sandbox
 starts with. The plugin looks for a new ROM every five minutes. It finds one
@@ -168,8 +172,8 @@ after a bb update, or when the ROM is built again under the same tag. The ROM
 for a new bb version can come up to a day after that version. Until then, the
 bastion keeps the ROM that it has.
 
-The plugin can look only on `index.unikraft.io`. When you build a ROM again
-under the same tag in another registry, stop and start the bastion.
+The plugin can look only on `index.unikraft.io`. When you build an image or a
+ROM again under the same tag in another registry, stop and start the bastion.
 
 ## First thread
 
