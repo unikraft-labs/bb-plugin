@@ -1,6 +1,6 @@
 ---
 name: unikraft-cloud
-description: Inspect and control the Unikraft Cloud bastion and the per-thread sandboxes it manages with the `bb unikraft-cloud` CLI. Use when asked about the Unikraft Cloud plugin's state, when a thread on Unikraft Cloud will not start, or when someone wants to start, stop, or clean up the bastion and its sandboxes.
+description: Inspect and control the Unikraft Cloud bastion and the per-thread sandboxes it manages with the `bb unikraft-cloud` CLI. Use when asked about the Unikraft Cloud plugin's state, when a thread on Unikraft Cloud will not start, or when someone wants to start, stop, or clean up the bastion and its sandboxes, or needs a sandbox image with more tools.
 ---
 
 # Unikraft Cloud
@@ -18,6 +18,9 @@ as the plugin's settings page: everything below can be done from either.
 | `bb unikraft-cloud status` | What is configured, bastion health, tunnel state, sandbox counts. |
 | `bb unikraft-cloud settings show` | Each setting of the sandboxes and the bastion, with its key. |
 | `bb unikraft-cloud settings set <key> <value>` | Change one setting. `sizes`, `images` and `env` take JSON. |
+| `bb unikraft-cloud image guide` | The steps to make a sandbox image, with the person's organization in the commands. |
+| `bb unikraft-cloud image dockerfile` | Print a Dockerfile to start from. |
+| `bb unikraft-cloud image add <name> <image> [--default]` | Add an image to the new-thread menu. A name that is there already gets the new image. |
 | `bb unikraft-cloud bastion start` | Create the bastion, or wait for the person's own bastion. The bastion builds the sandbox template when it starts. |
 | `bb unikraft-cloud bastion stop` | Delete the bastion. Sandboxes stay in standby. |
 | `bb unikraft-cloud sandbox list` | List every sandbox with its state, size and the URL of every port it publishes. |
@@ -64,6 +67,24 @@ bb unikraft-cloud settings show --json
 bb unikraft-cloud settings set sizes '[{"name":"Standard","vcpus":2,"memoryMb":4096},{"name":"Huge","vcpus":8,"memoryMb":16384}]'
 bb unikraft-cloud settings set defaultSize Huge
 ```
+
+## Making an image
+
+When someone wants sandboxes with more tools, run `bb unikraft-cloud image guide`
+and follow its steps. It prints the commands with the correct organization.
+
+- Start from `bb unikraft-cloud image dockerfile > Dockerfile`, and add the tools
+  at the end. Keep a base image with glibc: Alpine does not work. Each sandbox
+  already has bb and Claude Code.
+- A Dockerfile cannot start `FROM` an image that `unikraft build` made, so keep
+  the Dockerfile in a repository and change it there.
+- Use a new tag for each build. With the same tag, a new sandbox can still get
+  the old image.
+- `unikraft build` needs Docker and `unikraft login`. Keep `--arch x86_64`, also
+  on an ARM machine. The public metros do not run arm64 images: the sandbox stops
+  with "image pull failed".
+- Run `image add` with the same name to change to a new tag. Ask before you use
+  `--default`, because it changes the image of each new thread.
 
 ## Preparing a sandbox
 
