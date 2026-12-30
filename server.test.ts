@@ -202,7 +202,6 @@ describe("plugin registration", () => {
       "sandboxes.list",
       "settings.read",
       "settings.update",
-      "template.warm",
     ]);
     expect(registrations.cli?.name).toBe("unikraft-cloud");
     expect(registrations.schedules.map((entry) => entry.name)).toContain(
@@ -337,13 +336,6 @@ describe("sandbox rpc", () => {
     });
   });
 
-  it("warms the template", async () => {
-    const { harness } = await load();
-    expect(await harness.behavior.callRpc("template.warm", { force: true })).toEqual(
-      { key: "key-1", state: "ready" },
-    );
-  });
-
   it("refuses a sandbox call before the bastion is known", async () => {
     const { harness } = await load({ mode: "external" });
     await expect(
@@ -389,6 +381,16 @@ describe("cli", () => {
     ]);
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("thread-2");
+  });
+
+  it("builds the template again", async () => {
+    const { harness } = await load();
+    const result = await harness.behavior.runCli([
+      "template",
+      "warm",
+      "--force",
+    ]);
+    expect(result.stdout).toContain("Template key-1 is ready.");
   });
 
   it("deletes every sandbox only with --yes", async () => {

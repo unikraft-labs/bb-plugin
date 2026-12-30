@@ -339,14 +339,6 @@ function StatusCard({
             )}
             <MoreMenu label="Bastion actions" disabled={busy}>
               <DropdownMenuItem
-                disabled={!status.ready}
-                onSelect={() =>
-                  void run(() => rpc.call("template.warm", { force: true }))
-                }
-              >
-                Build the template again
-              </DropdownMenuItem>
-              <DropdownMenuItem
                 disabled={phase === "stopped" || status.mode !== "managed"}
                 onSelect={() => setConfirmation("stop")}
               >
