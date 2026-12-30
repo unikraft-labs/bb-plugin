@@ -19,6 +19,7 @@ import {
   ukcOrgFromToken,
 } from "./bastion/lifecycle";
 import { isUnauthorized } from "./bastion/transport";
+import { describeOldBastion } from "./bastion/version";
 import {
   DEFAULT_IMAGE,
   describeMissing,
@@ -346,6 +347,13 @@ export default async function plugin(bb: BbPluginApi) {
     return currentStatus();
   }
 
+  function pendingUpdate(): string | null {
+    if (resolved?.mode === "external" && health !== null) {
+      return describeOldBastion(health.version);
+    }
+    return updateWaiting ? PENDING_UPDATE_MESSAGE : null;
+  }
+
   function currentStatus(): BastionStatus {
     const state = status();
     const organization = org();
@@ -357,7 +365,7 @@ export default async function plugin(bb: BbPluginApi) {
       bastionUrl: resolved?.bastionUrl ?? "",
       starting: isStarting(),
       tunnelConnected,
-      pendingUpdate: updateWaiting ? PENDING_UPDATE_MESSAGE : null,
+      pendingUpdate: pendingUpdate(),
       ready: health?.ready ?? false,
       version: health?.version ?? null,
       metro: health?.metro ?? null,

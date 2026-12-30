@@ -33,6 +33,7 @@ const SANDBOX = {
 
 interface Bastion {
   url: string;
+  version: string;
   requests: string[];
   tunnels: WebSocket[];
   stop: () => Promise<void>;
@@ -56,7 +57,7 @@ async function startBastion(): Promise<Bastion> {
       response.end(
         envelope({
           ready: true,
-          version: "0.1.0",
+          version: bastion.version,
           metro: "fra",
           template: { key: "key-1", state: "ready" },
           sandboxes: { total: 1, standby: 0, running: 1 },
@@ -114,6 +115,7 @@ async function startBastion(): Promise<Bastion> {
   const port = (server.address() as AddressInfo).port;
   return {
     url: `http://127.0.0.1:${port}`,
+    version: "v99.0.0",
     requests,
     tunnels,
     stop: async () => {
@@ -599,6 +601,27 @@ describe("server access provider", () => {
 });
 
 describe("bastion update", () => {
+  it.each([
+    ["external", "v0.0.0", "does not report its version"],
+    ["external", "v0.0.1", "has the old version 0.0.1"],
+    ["external", "v0.0.0-sha-dc86f10b2c3d", null],
+    ["external", "v99.0.0", null],
+    ["managed", "v0.0.1", null],
+  ])("in %s mode, shows for a bastion with version %s: %s", async (mode, version, text) => {
+    bastion.version = version;
+    const { harness } = await load({
+      ...externalSettings(bastion.url),
+      mode,
+      ukcToken: TOKEN,
+      ukcMetro: "fra",
+    });
+    const status = await harness.behavior.callRpc("bastion.status", null);
+    expect(status).toMatchObject({
+      version,
+      pendingUpdate: text === null ? null : expect.stringContaining(text),
+    });
+  });
+
   it("leaves the bastion to the bb server that has its tunnel", async () => {
     const { harness } = await load({
       ...externalSettings(bastion.url),

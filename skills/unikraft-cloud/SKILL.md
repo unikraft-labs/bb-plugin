@@ -48,8 +48,12 @@ bb unikraft-cloud status
   the Unikraft Cloud token, or from the `ukcOrg` setting if the person has their
   own bastion.
 - `ready` is the bastion's own health check.
-- `update` shows only when the bastion waits to restart with changed settings or
-  a new sandbox ROM. It restarts by itself when no sandbox starts or runs.
+- `update` shows only when the bastion waits to restart with changed settings,
+  a new image or a new sandbox ROM. It restarts by itself when no sandbox starts
+  or runs. If the person has their own bastion, `update` shows that the bastion
+  is old. The plugin does not update that bastion. When no sandbox runs, change
+  its image with `unikraft instances edit <metro>/<name> --set image=<image>`,
+  then run `unikraft instances restart <metro>/<name>`.
 - `tunnel` must be `connected` before a thread can start: it is the connection
   the bastion uses to reach this bb server.
 
