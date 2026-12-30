@@ -60,7 +60,7 @@ Each other setting has a default. Change it on the same page, or with
 | Setting | Key | Default | Notes |
 | --- | --- | --- | --- |
 | Sizes | `sizes`, `defaultSize` | Small (1 vCPU, 2 GiB), Standard (2 vCPU, 4 GiB), Large (4 vCPU, 8 GiB) | The sizes that a new thread can use. The default is Standard. |
-| Images | `images`, `defaultImage` | `debian:latest` | An image needs a glibc dynamic loader and `/bin/sh`. If the image has no `git`, `curl`, TLS roots or Claude Code CLI, the sandbox uses those of the sandbox ROM. |
+| Images | `images`, `defaultImage` | `debian:latest` | See [Your own image](#your-own-image). An image needs a glibc dynamic loader and `/bin/sh`. If the image has no `git`, `curl`, TLS roots or Claude Code CLI, the sandbox uses those of the sandbox ROM. |
 
 These are under **Advanced**:
 
@@ -76,6 +76,35 @@ These are under **Advanced**:
 | Your own bastion | `mode`, `bastionUrl`, `bastionToken` | the plugin makes one | See [Your own bastion](#your-own-bastion). |
 
 A change to a sandbox setting [restarts the bastion](#updates-of-the-bastion).
+
+### Your own image
+
+If your threads need tools that the default image does not have, make an image
+from a Dockerfile. Select **Images → Make your own image** on the settings page,
+or run:
+
+```sh
+bb unikraft-cloud image
+```
+
+Both show the same steps, with your organization in the commands:
+
+1. Get a Dockerfile to start from with
+   `bb unikraft-cloud image dockerfile > Dockerfile`, and add your tools to it.
+2. Build and publish the image with Docker and the
+   [Unikraft CLI](https://unikraft.com/docs/cli/overview). Keep `--arch x86_64`,
+   also on a Mac with Apple silicon, because the public metros do not run arm64
+   images.
+3. Add it with `bb unikraft-cloud image add "My image" <image>`. Add `--default`
+   to use it for each new thread.
+
+You can also ask an agent in bb to do this. The plugin tells it how.
+
+Use a new tag for each build. With the same tag, a new sandbox can still get the
+old image. To change to the new tag, run `image add` again with the same name.
+
+A Dockerfile cannot start `FROM` an image that `unikraft build` made. Keep your
+Dockerfile, and change that.
 
 ### Settings of an earlier version
 
@@ -194,6 +223,7 @@ sandboxes** removes them and their filesystems.
 | The page says that another bb started the bastion | The bastion in this metro has the token of another bb server, or of an earlier install of this plugin. To use it here, stop it and start it again. To leave it alone, select another metro. |
 | The page says that Unikraft Cloud refused the token | The token expired, or somebody deleted it. Make a new one in the console and paste it. |
 | The row says another bb server took the bastion's tunnel | Two bb servers use the same bastion URL and token, and a bastion serves one bb server. The server that lost the tunnel stops using it. Give each bb server its own bastion, or press **Start bastion** on the server that should keep this one. |
+| A change to your own image does not show | The new build has the same tag as the old one. Build it with a new tag, and add it again with the same name. |
 | A thread fails with a git error | The sandbox base image has no `git`. |
 | A thread has no agent CLI | The ROM's fallback CLI should cover it; check `bb plugin logs unikraft-cloud` and the sandbox ROM setting. |
 | `status` reports a ROM is missing | No ROM is published for this bb version. Set **Advanced → Sandbox ROM** to one that exists. |
