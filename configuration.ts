@@ -89,7 +89,7 @@ const fields = z.object({
 
 export type PluginSettings = z.infer<typeof fields>;
 
-function sameName(left: string, right: string): boolean {
+export function sameName(left: string, right: string): boolean {
   return left.toLowerCase() === right.toLowerCase();
 }
 

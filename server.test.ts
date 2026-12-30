@@ -413,11 +413,28 @@ describe("cli", () => {
     [["sandboxes"], ["sandbox", "list"]],
     [["delete-sandboxes"], ["sandbox", "delete-all", "--yes"]],
     [["warm"], ["template", "warm"]],
-  ])("still answers the deprecated %j", async (deprecated, current) => {
+    [["image"], ["image", "guide"]],
+  ])("answers the short or old form %j", async (deprecated, current) => {
     const { harness } = await load();
     const answer = await harness.behavior.runCli(deprecated);
     expect(answer.exitCode).toBe(0);
     expect(answer).toEqual(await harness.behavior.runCli(current));
+  });
+
+  it("adds an image beside the others, and replaces one with the same name", async () => {
+    const { harness } = await load();
+    const add = (...args: string[]) =>
+      harness.behavior.runCli(["image", "add", ...args]);
+    await add("Web", "acme/web:v1");
+    await add("Go", "acme/go:v1", "--default");
+    await add("go", "acme/go:v2");
+    expect(await harness.behavior.callRpc("settings.read", null)).toMatchObject({
+      images: [
+        { name: "Web", reference: "acme/web:v1" },
+        { name: "go", reference: "acme/go:v2" },
+      ],
+      defaultImage: "go",
+    });
   });
 
   it("prints usage without a command", async () => {

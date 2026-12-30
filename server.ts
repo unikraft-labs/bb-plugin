@@ -24,9 +24,12 @@ import {
   describeMissing,
   isResolved,
   resolve,
+  sameName,
   SETTING_KEYS,
   type ResolvedSettings,
+  type SandboxImage,
 } from "./configuration";
+import { formatImageGuide, STARTER_DOCKERFILE } from "./image-guide";
 import { registerEnvironment } from "./providers/environment";
 import { isNotFound, registerMachine } from "./providers/machine";
 import { registerServerAccess } from "./providers/server-access";
@@ -735,6 +738,20 @@ export default async function plugin(bb: BbPluginApi) {
       .join("\n");
   }
 
+  async function addImage(image: SandboxImage, makeDefault: boolean) {
+    const { images, defaultImage } = store.settings();
+    const old = images.find(({ name }) => sameName(name, image.name));
+    const isDefault = makeDefault || old?.name === defaultImage;
+    await updateSettings({
+      images:
+        old === undefined
+          ? [...images, image]
+          : images.map((entry) => (entry === old ? image : entry)),
+      ...(isDefault ? { defaultImage: image.name } : {}),
+    });
+    return { ...image, isDefault };
+  }
+
   const jsonOption = {
     json: { type: "boolean", description: "Print the result as JSON" },
   } as const;
@@ -902,6 +919,65 @@ export default async function plugin(bb: BbPluginApi) {
           options: jsonOption,
           run: ({ options }) =>
             guarded(() => deleteEverySandbox(options.json)),
+        }),
+        "image guide": cliCommand({
+          summary: "Show how to make your own sandbox image from a Dockerfile",
+          aliases: ["image", "images"],
+          options: jsonOption,
+          run: ({ options }) =>
+            guarded(async () => {
+              const guide = formatImageGuide((await readStatus()).org);
+              return reply(options.json, { guide }, guide);
+            }),
+        }),
+        "image dockerfile": cliCommand({
+          summary: "Print a Dockerfile to start your own sandbox image from",
+          options: jsonOption,
+          run: async ({ options }) =>
+            reply(
+              options.json,
+              { dockerfile: STARTER_DOCKERFILE },
+              STARTER_DOCKERFILE,
+            ),
+        }),
+        "image add": cliCommand({
+          summary: "Add an image to the new-thread menu, or change one",
+          options: {
+            ...jsonOption,
+            default: {
+              type: "boolean",
+              description: "Use this image for each new thread",
+            },
+          },
+          positionals: [
+            {
+              name: "name",
+              description:
+                "The name in the menu. A name that is there already gets the new image",
+              required: true,
+            },
+            {
+              name: "image",
+              description:
+                "The published image, such as index.unikraft.io/acme/bb-sandbox:v1",
+              required: true,
+            },
+          ],
+          run: ({ options, positionals }) =>
+            guarded(async () => {
+              const { name, image } = positionals;
+              const saved = await addImage(
+                { name, reference: image },
+                options.default,
+              );
+              return reply(
+                options.json,
+                saved,
+                saved.isDefault
+                  ? `Saved ${name}. New threads use it.`
+                  : `Saved ${name}. Select it in the new-thread menu.`,
+              );
+            }),
         }),
         "template warm": cliCommand({
           summary: "Build the sandbox template ahead of the first thread",

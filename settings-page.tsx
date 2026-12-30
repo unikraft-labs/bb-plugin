@@ -48,6 +48,11 @@ import type {
   SandboxView,
   SettingsView,
 } from "./server";
+import {
+  imageCommands,
+  STARTER_DOCKERFILE,
+  UNIKRAFT_CLI_URL,
+} from "./image-guide";
 import type { SettingsPatch } from "./settings-store";
 
 const CONSOLE_URL = "https://console.unikraft.cloud";
@@ -123,7 +128,9 @@ export function SettingsPage() {
       {status.configured ? (
         <>
           <SizesCard settings={settings} save={save} />
-          {managed ? <ImagesCard settings={settings} save={save} /> : null}
+          {managed ? (
+            <ImagesCard settings={settings} org={status.org} save={save} />
+          ) : null}
           {sandboxes === null ? null : (
             <SandboxesCard settings={settings} sandboxes={sandboxes} />
           )}
@@ -451,6 +458,7 @@ function ChoiceCard<Entry extends Named>({
   detail,
   Editor,
   save,
+  children,
 }: {
   title: string;
   description: string;
@@ -461,6 +469,7 @@ function ChoiceCard<Entry extends Named>({
   detail: (entry: Entry) => string;
   Editor: ComponentType<EditorProps<Entry>>;
   save: (entries: Entry[], selected: string) => Promise<void>;
+  children?: ReactNode;
 }) {
   const group = useId();
   const [editing, setEditing] = useState<Entry | "new" | null>(null);
@@ -575,6 +584,7 @@ function ChoiceCard<Entry extends Named>({
           {error}
         </p>
       )}
+      {children}
     </SettingsSection>
   );
 }
@@ -738,7 +748,15 @@ function SizesCard({ settings, save }: { settings: SettingsView; save: Save }) {
   );
 }
 
-function ImagesCard({ settings, save }: { settings: SettingsView; save: Save }) {
+function ImagesCard({
+  settings,
+  org,
+  save,
+}: {
+  settings: SettingsView;
+  org: BastionStatus["org"];
+  save: Save;
+}) {
   return (
     <ChoiceCard
       title="Images"
@@ -750,7 +768,100 @@ function ImagesCard({ settings, save }: { settings: SettingsView; save: Save }) 
       detail={({ reference }) => reference}
       Editor={ImageEditor}
       save={(images, defaultImage) => save({ images, defaultImage })}
-    />
+    >
+      <ImageGuide org={org} />
+    </ChoiceCard>
+  );
+}
+
+function ImageGuide({ org }: { org: BastionStatus["org"] }) {
+  const { image, build } = imageCommands(org);
+  return (
+    <details className="group mt-3 border-t border-border pt-3">
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm text-foreground [&::-webkit-details-marker]:hidden">
+        <Icon
+          name="ChevronRight"
+          className="size-3.5 transition-transform group-open:rotate-90"
+        />
+        Make your own image
+      </summary>
+      <ol className="mt-3 space-y-4">
+        <SetupStep
+          number={1}
+          done={false}
+          title="Get a Dockerfile to start from"
+          action={<CopyButton label="Copy Dockerfile" text={STARTER_DOCKERFILE} />}
+        >
+          It has Node.js, Python, git, Codex and Pi. Save it as{" "}
+          <code>Dockerfile</code> in an empty folder, and add your tools at the
+          end of the file.
+        </SetupStep>
+        <SetupStep
+          number={2}
+          done={false}
+          title="Build the image and publish it"
+          action={<Command text={build} />}
+        >
+          You need Docker and the{" "}
+          <a
+            href={UNIKRAFT_CLI_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-2"
+          >
+            Unikraft CLI
+          </a>
+          . Run <code>unikraft login</code> one time. Use a new tag for each
+          build, such as v2. With the same tag, a sandbox can still get the old
+          image.
+        </SetupStep>
+        <SetupStep
+          number={3}
+          done={false}
+          title="Add the image to this list"
+          action={<Command text={image} />}
+        >
+          Select Add image, and enter this as the image.
+        </SetupStep>
+      </ol>
+    </details>
+  );
+}
+
+function Command({ text }: { text: string }) {
+  return (
+    <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 py-1 pl-2.5 pr-1">
+      <code className="min-w-0 flex-1 whitespace-pre-wrap py-1 text-xs [overflow-wrap:anywhere]">
+        {text}
+      </code>
+      <CopyButton text={text} />
+    </div>
+  );
+}
+
+function CopyButton({ text, label }: { text: string; label?: string }) {
+  const [result, setResult] = useState<"copied" | "failed" | null>(null);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setResult("copied");
+    } catch {
+      setResult("failed");
+    }
+    setTimeout(() => setResult(null), 2000);
+  };
+  const said =
+    result === null ? label : result === "copied" ? "Copied" : "Could not copy";
+  return (
+    <Button
+      variant={label === undefined ? "ghost" : "outline"}
+      size="sm"
+      aria-label={said ?? "Copy"}
+      onClick={() => void copy()}
+    >
+      <Icon name={result === "copied" ? "Check" : "Copy"} />
+      {said}
+    </Button>
   );
 }
 
