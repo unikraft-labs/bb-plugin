@@ -1037,7 +1037,7 @@ function Advanced({
             />
             <TextSetting
               label="Bastion image"
-              description="A new image applies after you stop the bastion and start it again."
+              description="The bastion changes to a new build of this image by itself. To stay on one version, replace latest with that version, such as 0.1.4."
               value={settings.bastionImage}
               save={(bastionImage) => save({ bastionImage })}
             />

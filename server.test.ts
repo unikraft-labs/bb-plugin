@@ -606,18 +606,19 @@ describe("bastion update", () => {
       ukcToken: TOKEN,
       ukcMetro: bastion.url,
       sandboxRom: `index.unikraft.io/plugins/bb-sandbox@sha256:${"a".repeat(64)}`,
+      bastionImage: `index.unikraft.io/plugins/bb-bastion@sha256:${"a".repeat(64)}`,
     });
     const lookups = () =>
       bastion.requests.filter(
         (request) => request === "GET /v1/instances?details=true",
       ).length;
 
-    await harness.behavior.runSchedule("update-sandbox-rom");
+    await harness.behavior.runSchedule("update-bastion");
     expect(lookups()).toBe(0);
 
     const service = await connectTunnel(harness);
     await vi.waitFor(() => expect(lookups()).toBe(1));
-    await harness.behavior.runSchedule("update-sandbox-rom");
+    await harness.behavior.runSchedule("update-bastion");
     expect(lookups()).toBe(2);
 
     await harness.behavior.callRpc("settings.update", { ttl: "24h" });

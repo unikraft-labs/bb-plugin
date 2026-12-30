@@ -131,10 +131,10 @@ they cannot be changed afterwards without a new thread.
 
 - `bastion stop` deletes the bastion instance only. Threads whose sandboxes are
   in standby cannot run until it is started again.
-- Do not restart the bastion after a bb update or a change to a sandbox
-  setting. The plugin restarts it when no sandbox starts or runs. To see if it did, look for `Restarting the bastion` in
-  `bb plugin logs unikraft-cloud`. Only a new bastion image needs
-  `bastion stop`, then `bastion start`.
+- Do not restart the bastion after a bb update, a new bastion version or a
+  change to a setting. The plugin restarts it when no sandbox starts or runs.
+  To see if it did, look for `Restarting the bastion` in
+  `bb plugin logs unikraft-cloud`.
 - `sandbox delete-all` is destructive and irreversible: it deletes the
   filesystem of every sandbox, including ones with live threads. Ask before
   you run it with `--yes`.

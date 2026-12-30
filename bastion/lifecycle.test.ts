@@ -18,8 +18,13 @@ const ROM = "index.unikraft.io/plugins/bb-sandbox:0.43.1";
 const DIGEST = `sha256:${"a".repeat(64)}`;
 const PINNED_ROM = `index.unikraft.io/plugins/bb-sandbox@${DIGEST}`;
 const OLD_ROM = "index.unikraft.io/plugins/bb-sandbox@sha256:b";
-const MANIFEST =
-  "https://index.unikraft.io/v2/plugins/bb-sandbox/manifests/0.43.1";
+const IMAGE = "index.unikraft.io/plugins/bb-bastion:latest";
+const PINNED_IMAGE = `index.unikraft.io/plugins/bb-bastion@${DIGEST}`;
+const OLD_IMAGE = "index.unikraft.io/plugins/bb-bastion@sha256:b";
+const MANIFESTS = [
+  "https://index.unikraft.io/v2/plugins/bb-sandbox/manifests/0.43.1",
+  "https://index.unikraft.io/v2/plugins/bb-bastion/manifests/latest",
+];
 
 function settings(overrides: Partial<ResolvedSettings> = {}): ResolvedSettings {
   return {
@@ -29,7 +34,7 @@ function settings(overrides: Partial<ResolvedSettings> = {}): ResolvedSettings {
     ukcOrg: "",
     bastionUrl: "",
     bastionToken: "bastion-token",
-    bastionImage: "index.unikraft.io/plugins/bb-bastion:latest",
+    bastionImage: IMAGE,
     sandbox: {
       image: "debian:latest",
       rom: ROM,
@@ -168,6 +173,7 @@ describe("buildCreateRequest", () => {
       UKC_METRO: "fra",
       BASTION_TOKEN: "bastion-token",
       BB_BASTION_SANDBOX_ROM: ROM,
+      BB_PLUGIN_BASTION_IMAGE: IMAGE,
       BB_PLUGIN_CONFIG_HASH: expect.stringMatching(/^[0-9a-f]{64}$/u),
     });
     expect(request.service_group.services[0]).toEqual({
@@ -223,7 +229,7 @@ describe("startBastion", () => {
         listed = true;
         return json(body);
       }
-      if (call.url === MANIFEST) return manifest();
+      if (MANIFESTS.includes(call.url)) return manifest();
       if (call.url.endsWith("/v1/instances") && call.method === "POST") {
         return json({ status: "success", op_time_us: 1, data: { instances: [INSTANCE] } });
       }
@@ -248,6 +254,7 @@ describe("startBastion", () => {
     const create = calls.find((call) => call.url.endsWith("/v1/instances"));
     expect(create?.method).toBe("POST");
     expect(create?.body).toMatchObject({
+      image: PINNED_IMAGE,
       env: { BB_BASTION_SANDBOX_ROM: PINNED_ROM },
     });
     expect(paths).toContain(
@@ -295,10 +302,10 @@ describe("startBastion", () => {
     expect(start?.body).toEqual([{ uuid: "instance-uuid" }]);
   });
 
-  it("creates the bastion with the plain tag when the registry fails", async () => {
+  it("creates the bastion with the plain tags when the registry fails", async () => {
     const calls: Call[] = [];
     const fetchImpl = router((call) => {
-      if (call.url === MANIFEST) return new Response(null, { status: 500 });
+      if (MANIFESTS.includes(call.url)) return new Response(null, { status: 500 });
       if (call.url.includes("/v1/instances?details")) {
         return json({ status: "success", op_time_us: 1, data: { instances: [] } });
       }
@@ -311,7 +318,10 @@ describe("startBastion", () => {
       sleep: async () => {},
     });
     const create = calls.find((call) => call.url.endsWith("/v1/instances"));
-    expect(create?.body).toMatchObject({ env: { BB_BASTION_SANDBOX_ROM: ROM } });
+    expect(create?.body).toMatchObject({
+      image: IMAGE,
+      env: { BB_BASTION_SANDBOX_ROM: ROM },
+    });
   });
 
   it("retries health until the bastion answers", async () => {
@@ -389,11 +399,17 @@ describe("syncBastion", () => {
   const sandbox = (state: string) => ({ name: "bbx-thr-1", state });
 
   function withRom(rom: string): ResolvedSettings {
-    return settings({ sandbox: { ...settings().sandbox, rom } });
+    return settings({
+      bastionImage: PINNED_IMAGE,
+      sandbox: { ...settings().sandbox, rom },
+    });
   }
 
   function withTtl(rom: string): ResolvedSettings {
-    return settings({ sandbox: { ...settings().sandbox, rom, ttl: "24h" } });
+    return settings({
+      bastionImage: PINNED_IMAGE,
+      sandbox: { ...settings().sandbox, rom, ttl: "24h" },
+    });
   }
 
   function envOf(current: ResolvedSettings): Record<string, string> {
@@ -404,7 +420,7 @@ describe("syncBastion", () => {
     let env = scene.env ?? envOf(withRom(PINNED_ROM));
     let patched = env;
     return router((call) => {
-      if (call.url === MANIFEST) {
+      if (MANIFESTS.includes(call.url)) {
         return scene.published === false
           ? new Response(null, { status: 404 })
           : manifest();
@@ -417,7 +433,9 @@ describe("syncBastion", () => {
         });
       }
       if (call.method === "PATCH") {
-        const [change] = call.body as { value: Record<string, string> }[];
+        const change = (
+          call.body as { prop: string; value: Record<string, string> }[]
+        ).find(({ prop }) => prop === "env");
         patched = { ...env, ...change?.value };
       }
       if (call.url.endsWith("/v1/instances/stop")) env = patched;
@@ -448,6 +466,11 @@ describe("syncBastion", () => {
       withRom(PINNED_ROM),
     ],
     [
+      "another image build",
+      { env: envOf({ ...withRom(PINNED_ROM), bastionImage: OLD_IMAGE }) },
+      withRom(PINNED_ROM),
+    ],
+    [
       "no record of its settings",
       { env: { BB_BASTION_SANDBOX_ROM: PINNED_ROM } },
       withRom(PINNED_ROM),
@@ -474,13 +497,13 @@ describe("syncBastion", () => {
       { ...withRom(PINNED_ROM), ukcToken: "new-token" },
     ],
     [
-      "old settings when the ROM is not published",
+      "old settings when the ROM and the image are not published",
       {
-        env: envOf(withRom(OLD_ROM)),
-        settings: withTtl(ROM),
+        env: envOf({ ...withRom(OLD_ROM), bastionImage: OLD_IMAGE }),
+        settings: { ...withTtl(ROM), bastionImage: IMAGE },
         published: false,
       },
-      withTtl(OLD_ROM),
+      { ...withTtl(OLD_ROM), bastionImage: OLD_IMAGE },
     ],
     [
       "another ROM than the one from another registry",
@@ -489,7 +512,7 @@ describe("syncBastion", () => {
     ],
   ])("restarts in place a bastion that has %s", async (_name, scene, wanted) => {
     const { result, changes } = await sync(scene);
-    const { env, roms } = buildCreateRequest(wanted);
+    const { image, env, roms } = buildCreateRequest(wanted);
     const target = { uuid: "instance-uuid" };
     expect(result).toBe("restarted");
     expect(changes.map(({ method, url, body }) => [method, url, body])).toEqual([
@@ -497,6 +520,7 @@ describe("syncBastion", () => {
         "PATCH",
         "https://api.fra.unikraft.cloud/v1/instances",
         [
+          { ...target, prop: "image", op: "set", value: image },
           { ...target, prop: "env", op: "add", value: env },
           { ...target, prop: "roms", op: "set", value: roms },
         ],
