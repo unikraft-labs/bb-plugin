@@ -99,8 +99,6 @@ const statusSchema = z.object({
 });
 export type BastionStatus = z.infer<typeof statusSchema>;
 
-const templateSchema = z.object({ key: z.string(), state: z.string() });
-
 const sizeSchema = z.object({
   name: z.string(),
   vcpus: z.number(),
@@ -152,10 +150,6 @@ export const rpcContract = defineRpcContract({
   "sandboxes.deleteAll": {
     input: z.null(),
     output: z.object({ deleted: z.array(z.string()) }),
-  },
-  "template.warm": {
-    input: z.object({ force: z.boolean().optional() }),
-    output: templateSchema,
   },
   "settings.read": { input: z.null(), output: settingsViewSchema },
   "settings.update": {
@@ -665,7 +659,6 @@ export default async function plugin(bb: BbPluginApi) {
       };
     },
     "sandboxes.deleteAll": async () => ({ deleted: await deleteAllSandboxes() }),
-    "template.warm": ({ force }) => warmTemplate(force ?? false),
     "settings.read": () => readSettings(),
     "settings.update": (patch) => updateSettings(patch),
   });
