@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { BbBastionPluginApi } from "../bastion/api/index";
 import { BastionError } from "../bastion/client";
+import { BastionRequestError } from "../bastion/transport";
 import {
   isNotFound,
   MACHINE_INPUTS_SCHEMA,
+  registerMachine,
   sandboxExecutor,
   toBootstrapRequest,
 } from "./machine";
@@ -133,6 +136,96 @@ describe("sandboxExecutor", () => {
       exitCode: 1,
     });
     expect(output.join("")).toContain("the sandbox is gone");
+  });
+});
+
+type MachineProvider = Parameters<
+  BbPluginApi["experimental_machines"]["register"]
+>[0];
+
+async function createMachine(answers: (number | "created")[]) {
+  const calls: string[] = [];
+  const client = {
+    sandboxes: {
+      createSandbox: async () => {
+        calls.push("create");
+        const answer = answers.shift();
+        if (answer !== "created") {
+          throw new BastionRequestError(answer ?? 500, "", `HTTP ${answer}`);
+        }
+        return {
+          status: "success",
+          op_time_us: 1,
+          data: { id: "thread-1", instance_uuid: "uuid-1", name: "bb-thread-1" },
+        };
+      },
+      deleteSandbox: async (id: string) => {
+        calls.push(`delete ${id}`);
+        return { status: "success", op_time_us: 1, data: { id } };
+      },
+    },
+  } as unknown as BbBastionPluginApi;
+
+  let provider: MachineProvider | undefined;
+  registerMachine(
+    {
+      experimental_machines: {
+        register: (registered: MachineProvider) => {
+          provider = registered;
+        },
+        bootstrap: async () => ({ hostId: "host-1" }),
+      },
+    } as unknown as BbPluginApi,
+    {
+      status: () => ({ kind: "ready" }),
+      client: () => client,
+      defaults: () => ({ vcpus: 2, memoryMb: 4096 }),
+    },
+  );
+
+  const result = await provider?.create({
+    inputs: null,
+    key: "thread-1",
+    signal: new AbortController().signal,
+    checkpoint: async () => {},
+    report: { step: () => {} },
+  } as unknown as Parameters<MachineProvider["create"]>[0]);
+  return { calls, result };
+}
+
+describe("machine create", () => {
+  it.each([
+    {
+      name: "replaces a sandbox that was not ready before the request timed out",
+      answers: [504, "created" as const],
+      calls: ["create", "delete thread-1", "create"],
+      result: { status: "created" },
+    },
+    {
+      name: "stops after three requests that timed out",
+      answers: [504, 504, 504, "created" as const],
+      calls: [
+        "create",
+        "delete thread-1",
+        "create",
+        "delete thread-1",
+        "create",
+      ],
+      result: {
+        status: "failed",
+        message: expect.stringContaining("not ready after 3 tries"),
+      },
+    },
+    {
+      name: "does not repeat a request that the bastion refused",
+      answers: [502, "created" as const],
+      calls: ["create"],
+      result: { status: "failed", message: "HTTP 502" },
+    },
+  ])("$name", async ({ answers, calls, result }) => {
+    const created = await createMachine(answers);
+    expect(created.calls).toEqual(calls);
+    expect(created.result).toMatchObject(result);
   });
 });
 

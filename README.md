@@ -180,7 +180,7 @@ picker. The menu next to it shows the size and the image of the sandbox, such as
 | Option | Effect |
 | --- | --- |
 | Size | One of the sizes in the settings. |
-| Image | The image that the sandbox starts from. Only the default image has a warm template, so a thread on another image starts more slowly. |
+| Image | The image that the sandbox starts from. Only the default image has a warm template, so a thread on another image starts more slowly. The first start of an image in a metro can take a few minutes. |
 | Public ports | Anyone on the internet can open a public port. |
 
 A public port gives the sandbox a Unikraft Cloud service group and, with it, a

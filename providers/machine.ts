@@ -39,6 +39,8 @@ const ENROLLMENT_SCHEMA = z.object({
   expiresAt: z.union([z.string(), z.number()]),
 });
 
+const CREATE_ATTEMPTS = 3;
+
 export interface MachineDefaults {
   vcpus: number;
   memoryMb: number;
@@ -68,6 +70,10 @@ export function isNotFound(error: unknown): boolean {
   if (error instanceof BastionError) return error.status === 404;
   if (error instanceof BastionRequestError) return error.status === 404;
   return false;
+}
+
+function isGatewayTimeout(error: unknown): boolean {
+  return error instanceof BastionRequestError && error.status === 504;
 }
 
 export function sandboxExecutor(
@@ -116,6 +122,33 @@ async function deleteSandbox(
   }
 }
 
+async function createSandbox(
+  deps: MachineDeps,
+  body: models.CreateSandboxRequest,
+  signal: AbortSignal,
+  onRetry: () => void,
+): Promise<models.SandboxResponseData> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return unwrap(
+        await deps.client().sandboxes.createSandbox({ body, signal }),
+      );
+    } catch (error) {
+      if (!isGatewayTimeout(error)) throw error;
+      if (attempt === CREATE_ATTEMPTS) {
+        throw new Error(
+          `The sandbox was not ready after ${CREATE_ATTEMPTS} tries of one minute. This happens when the metro still downloads a large image, or when the prepare commands take more than a minute. Try again in a few minutes.`,
+        );
+      }
+      onRetry();
+      // The bastion runs the prepare commands only in the request that creates
+      // the sandbox, so a second request for the same sandbox would skip them.
+      const removal = await deleteSandbox(deps, body.thread_id, signal);
+      if (removal.status === "failed") throw new Error(removal.message);
+    }
+  }
+}
+
 export function registerMachine(bb: BbPluginApi, deps: MachineDeps): void {
   bb.experimental_machines.register({
     id: MACHINE_PROVIDER_ID,
@@ -138,17 +171,20 @@ export function registerMachine(bb: BbPluginApi, deps: MachineDeps): void {
         const defaults = deps.defaults();
         const inputs: MachineInputs = context.inputs;
         context.report.step("Creating the Unikraft Cloud sandbox…");
-        const sandbox = unwrap(
-          await client.sandboxes.createSandbox({
-            body: {
-              thread_id: context.key,
-              vcpus: inputs?.vcpus ?? defaults.vcpus,
-              memory_mb: inputs?.memoryMb ?? defaults.memoryMb,
-              ...(inputs?.image === undefined ? {} : { image: inputs.image }),
-              ...(inputs?.ports === undefined ? {} : { ports: inputs.ports }),
-            },
-            signal: context.signal,
-          }),
+        const sandbox = await createSandbox(
+          deps,
+          {
+            thread_id: context.key,
+            vcpus: inputs?.vcpus ?? defaults.vcpus,
+            memory_mb: inputs?.memoryMb ?? defaults.memoryMb,
+            ...(inputs?.image === undefined ? {} : { image: inputs.image }),
+            ...(inputs?.ports === undefined ? {} : { ports: inputs.ports }),
+          },
+          context.signal,
+          () =>
+            context.report.step(
+              "The sandbox is not ready after a minute. Trying again…",
+            ),
         );
         const resource: MachineResource = {
           sandboxId: sandbox.id,

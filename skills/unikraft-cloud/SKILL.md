@@ -107,7 +107,8 @@ uses the default:
 ```
 
 - `image` — another image cannot be cloned from the warm template, so the
-  thread starts slower than one on the configured image.
+  thread starts slower than one on the configured image. The first start of an
+  image in a metro can take a few minutes.
 - `ports` — each port is published to the Internet on the public port of the
   same number, which gives the sandbox a public hostname. Port 80 is served
   over HTTP and everything else over HTTPS, so port 8080 is reached at
