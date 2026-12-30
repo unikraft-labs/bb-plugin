@@ -125,6 +125,22 @@ prepare commands, so the page hides those settings.
 
 One bastion serves one bb server. Give each bb server its own bastion.
 
+The plugin does not update your own bastion. If the bastion is old, the settings
+page and `bb unikraft-cloud status` show the version to change to. Wait until no
+sandbox runs, because a restart cuts its connection. Then change the image and
+restart the bastion, with your metro and instance name in place of
+`fra/my-bastion`:
+
+```sh
+unikraft instances edit fra/my-bastion \
+  --set image=index.unikraft.io/plugins/bb-bastion:0.1.5
+unikraft instances restart fra/my-bastion
+```
+
+The bastion keeps its URL and its token. If you build the bastion image, set the
+build argument `VERSION`, such as `v0.1.5`. Without it, the bastion does not
+report its version, and the message stays.
+
 ## Server routes
 
 A sandbox reaches this server through the bastion and the plugin's tunnel, at
