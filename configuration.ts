@@ -35,7 +35,11 @@ export interface Connection {
   bastionToken: string;
 }
 
-export const DEFAULT_IMAGE = { name: "Default", reference: "debian:latest" };
+export const DEFAULT_IMAGE_REPOSITORY = "community/bb-sandbox-base";
+export const DEFAULT_IMAGE = {
+  name: "Default",
+  reference: `index.unikraft.io/${DEFAULT_IMAGE_REPOSITORY}:2026-12-30-2`,
+};
 
 const GO_DURATION =
   /^\+?(?:0|(?:(?:\d+\.?\d*|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+)$/u;

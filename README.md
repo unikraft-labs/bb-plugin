@@ -60,7 +60,7 @@ Each other setting has a default. Change it on the same page, or with
 | Setting | Key | Default | Notes |
 | --- | --- | --- | --- |
 | Sizes | `sizes`, `defaultSize` | Small (1 vCPU, 2 GiB), Standard (2 vCPU, 4 GiB), Large (4 vCPU, 8 GiB) | The sizes that a new thread can use. The default is Standard. |
-| Images | `images`, `defaultImage` | `debian:latest` | See [Your own image](#your-own-image). An image needs a glibc dynamic loader and `/bin/sh`. If the image has no `git`, `curl`, TLS roots or Claude Code CLI, the sandbox uses those of the sandbox ROM. |
+| Images | `images`, `defaultImage` | `community/bb-sandbox-base` | The default image is Debian with Node.js, Python, git, GitHub CLI, a C compiler, Codex and Pi. See [Your own image](#your-own-image) for another one. An image needs a glibc dynamic loader and `/bin/sh`. If the image has no `git`, `curl`, TLS roots or Claude Code CLI, the sandbox uses those of the sandbox ROM. |
 
 These are under **Advanced**:
 
@@ -103,8 +103,8 @@ You can also ask an agent in bb to do this. The plugin tells it how.
 Use a new tag for each build. With the same tag, a new sandbox can still get the
 old image. To change to the new tag, run `image add` again with the same name.
 
-A Dockerfile cannot start `FROM` an image that `unikraft build` made. Keep your
-Dockerfile, and change that.
+The Dockerfile starts `FROM` the default image. It cannot start `FROM` an image
+that you made with `unikraft build`, so keep your Dockerfile and change that.
 
 ### Settings of an earlier version
 
