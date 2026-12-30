@@ -74,10 +74,11 @@ When someone wants sandboxes with more tools, run `bb unikraft-cloud image guide
 and follow its steps. It prints the commands with the correct organization.
 
 - Start from `bb unikraft-cloud image dockerfile > Dockerfile`, and add the tools
-  at the end. Keep a base image with glibc: Alpine does not work. Each sandbox
-  already has bb and Claude Code.
-- A Dockerfile cannot start `FROM` an image that `unikraft build` made, so keep
-  the Dockerfile in a repository and change it there.
+  at the end. It starts `FROM` the default image, which has Debian, Node.js,
+  Python, git, GitHub CLI, a C compiler, Codex and Pi. Each sandbox already has
+  bb and Claude Code. Another image must have glibc: Alpine does not work.
+- A Dockerfile cannot start `FROM` an image that the person made with
+  `unikraft build`, so keep the Dockerfile in a repository and change it there.
 - Use a new tag for each build. With the same tag, a new sandbox can still get
   the old image.
 - `unikraft build` needs Docker and `unikraft login`. Keep `--arch x86_64`, also

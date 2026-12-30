@@ -42,6 +42,7 @@ import { errorMessage } from "@/lib/error-message";
 import { SANDBOX_POLL_MS } from "@/lib/sandbox-poll";
 import { sameSize, sizeLabel } from "@/lib/sizes";
 import { cn } from "@/lib/utils";
+import { DEFAULT_IMAGE_REPOSITORY } from "./configuration";
 import type {
   BastionStatus,
   rpcContract,
@@ -49,6 +50,7 @@ import type {
   SettingsView,
 } from "./server";
 import {
+  DEFAULT_IMAGE_CONTENTS,
   imageCommands,
   STARTER_DOCKERFILE,
   UNIKRAFT_CLI_URL,
@@ -453,6 +455,7 @@ function ChoiceCard<Entry extends Named>({
   description,
   addLabel,
   builtIn,
+  builtInNote,
   entries,
   selected,
   detail,
@@ -464,6 +467,7 @@ function ChoiceCard<Entry extends Named>({
   description: string;
   addLabel: string;
   builtIn?: Entry;
+  builtInNote?: string;
   entries: Entry[];
   selected: string;
   detail: (entry: Entry) => string;
@@ -540,6 +544,11 @@ function ChoiceCard<Entry extends Named>({
                   <span className="text-xs text-muted-foreground">
                     {detail(entry)}
                   </span>
+                  {entry === builtIn && builtInNote !== undefined ? (
+                    <span className="block text-xs text-muted-foreground">
+                      {builtInNote}
+                    </span>
+                  ) : null}
                 </span>
               </label>
               {entry === builtIn ? null : (
@@ -763,9 +772,14 @@ function ImagesCard({
       description="What a sandbox has on its disk when it starts. The default image starts the fastest."
       addLabel="Add image"
       builtIn={settings.builtInImage}
+      builtInNote={`${DEFAULT_IMAGE_CONTENTS} Each sandbox also has Claude Code.`}
       entries={settings.images}
       selected={settings.defaultImage}
-      detail={({ reference }) => reference}
+      detail={(image) =>
+        image === settings.builtInImage
+          ? DEFAULT_IMAGE_REPOSITORY
+          : image.reference
+      }
       Editor={ImageEditor}
       save={(images, defaultImage) => save({ images, defaultImage })}
     >
@@ -792,9 +806,8 @@ function ImageGuide({ org }: { org: BastionStatus["org"] }) {
           title="Get a Dockerfile to start from"
           action={<CopyButton label="Copy Dockerfile" text={STARTER_DOCKERFILE} />}
         >
-          It has Node.js, Python, git, Codex and Pi. Save it as{" "}
-          <code>Dockerfile</code> in an empty folder, and add your tools at the
-          end of the file.
+          It starts from the default image. Save it as <code>Dockerfile</code>{" "}
+          in an empty folder, and add your tools at the end of the file.
         </SetupStep>
         <SetupStep
           number={2}

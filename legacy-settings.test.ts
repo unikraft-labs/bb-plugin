@@ -22,6 +22,11 @@ describe("fromLegacy", () => {
       },
     ],
     [
+      "the old default image",
+      { sandboxImage: "debian:latest" },
+      { images: [], defaultImage: DEFAULT_SETTINGS.defaultImage },
+    ],
+    [
       "another image",
       { sandboxImage: "index.unikraft.io/acme/web:latest" },
       {

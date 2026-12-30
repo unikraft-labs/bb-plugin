@@ -38,6 +38,7 @@ export type LegacyValues = {
 };
 
 const OLD_SIZE = { vcpus: 1, memoryMb: 4096 };
+const OLD_IMAGE = "debian:latest";
 
 function sizesFrom(
   values: LegacyValues,
@@ -61,7 +62,7 @@ function imagesFrom(
   values: LegacyValues,
 ): Pick<PluginSettings, "images" | "defaultImage"> {
   const reference = values.sandboxImage?.trim() ?? "";
-  if (reference === "" || reference === DEFAULT_IMAGE.reference) {
+  if (reference === "" || reference === OLD_IMAGE) {
     return { images: [], defaultImage: DEFAULT_IMAGE.name };
   }
   const name = (reference.split("/").at(-1) ?? "").slice(0, 40);
